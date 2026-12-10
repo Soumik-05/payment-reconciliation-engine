@@ -1,0 +1,26 @@
+store_id,store_name,store_format,city,store_manager,wallet_outlet_id,swiggy_restaurant_id,zomato_res_id
+STORE01,Choudhury Mart,Retail,Panipat,Udant Dewan,OUT-0001,,
+STORE02,Chaudry Mart,Retail,Gudivada,Azad Balan,OUT-0002,,
+STORE03,Chander Mart,Retail,Muzaffarpur,Rushil Saini,OUT-0003,,
+STORE04,Kannan Mart,Retail,Giridih,Abeer Dutta,OUT-0004,,
+STORE05,Sami Mart,Retail,Alwar,Tanveer Nayar,OUT-0005,,
+STORE06,Chaudry Mart,Retail,Nadiad,Jagrati Padmanabhan,OUT-0006,,
+STORE07,Lalla Mart,Retail,Jaunpur,Kritika Brar,OUT-0007,,
+STORE08,Memon Mart,Retail,Gangtok,Ekaraj Bath,OUT-0008,,
+STORE09,Kari Mart,Retail,Vijayawada,Harrison Rai,OUT-0009,,
+STORE10,Mall Mart,Retail,Bharatpur,Kamala Pant,OUT-0010,,
+STORE11,Kadakia Mart,Retail,Madurai,Yash Gade,OUT-0011,,
+STORE12,Shere Mart,Retail,Gopalpur,Ekta Bhalla,OUT-0012,,
+STORE13,Karnik Kitchen,F&B,Satna,Amrita Bhatti,OUT-0013,550013,18213
+STORE14,Kakar Kitchen,F&B,Rajpur Sonarpur,Meghana Shanker,OUT-0014,550014,18214
+STORE15,Dhar Kitchen,F&B,Kolhapur,Adya Sangha,OUT-0015,550015,18215
+STORE16,Rastogi Kitchen,F&B,Muzaffarnagar,Yashodhara Tak,OUT-0016,550016,18216
+STORE17,Chand Kitchen,F&B,Bhubaneswar,Nathaniel Sami,OUT-0017,550017,18217
+STORE18,Bhatt Kitchen,F&B,Eluru,Zayan Apte,OUT-0018,550018,18218
+STORE19,Contractor Kitchen,F&B,Mau,Chaaya Saran,OUT-0019,550019,18219
+STORE20,Dugar Kitchen,F&B,Delhi,Xiti Gokhale,OUT-0020,550020,18220
+STORE21,Tripathi Kitchen,F&B,Bihar Sharif,Michael Prakash,OUT-0021,550021,18221
+STORE22,Edwin Kitchen,F&B,Khora ,Vrinda Bahl,OUT-0022,550022,18222
+STORE23,Choudhury Kitchen,F&B,Aizawl,Dalbir Khosla,OUT-0023,550023,18223
+STORE24,Brar Kitchen,F&B,Shivpuri,Jeremiah Dave,OUT-0024,550024,18224
+STORE25,Soman Kitchen,F&B,Bilaspur,Siddharth Zacharia,OUT-0025,550025,18225
