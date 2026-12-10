@@ -1,7 +1,7 @@
 # Data dictionary
 
-All data is synthetic. `src/generate_data.py` writes the CSVs in `data/raw/`, and `src/ingest.py`
-loads them into `data/recon.duckdb`. Table definitions are in `sql/01_create_tables.sql`.
+All data is synthetic. `src/generate_data.py` writes the CSVs in `data/raw/`, and the `src/ingest/`
+package loads them into `data/recon.duckdb` (run `python -m src.ingest.run_ingest`). Table definitions are in `sql/01_create_tables.sql`.
 
 Money is `DECIMAL(12,2)` in rupees. Moments in time are `TIMESTAMP`, calendar periods are `DATE`.
 Text is trimmed of leading/trailing spaces, and blank text is stored as NULL.
