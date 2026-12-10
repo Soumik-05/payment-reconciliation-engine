@@ -5,3 +5,4 @@ __pycache__/
 *.duckdb
 .env
 .pytest_cache/
+data/processed/

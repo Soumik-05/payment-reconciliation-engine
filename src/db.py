@@ -29,6 +29,16 @@ def fresh_database(db_path):
     return duckdb.connect(str(db_path))
 
 
+def connect(db_path, read_only=False):
+    """Open the existing database."""
+    return duckdb.connect(str(db_path), read_only=read_only)
+
+
+def read_table(con, table_name):
+    """A whole table as a DataFrame."""
+    return con.execute(f"SELECT * FROM {table_name}").df()
+
+
 def run_sql_file(con, file_name):
     """Run every statement in a SQL file, e.g. CREATE TABLE statements."""
     con.execute(read_sql(file_name))

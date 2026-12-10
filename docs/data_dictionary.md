@@ -77,3 +77,20 @@ deducted (kept in the `raw_` tables). For every other channel it is zero.
 | `payout_swiggy.csv` | one row per store per week; fee = commission + GST | `restaurant_id` -> `swiggy_restaurant_id` | ISO |
 | `payout_zomato.csv` | as Swiggy, different column names | `Res ID` -> `zomato_res_id` | `DD/MM/YYYY`; period as text `29 Dec 2025 - 04 Jan 2026` |
 | `cash_deposits.csv` | one deposit per store per day | `store_id` (already ours) | `02-Jan-2026` |
+
+## Matcher output tables
+
+Written by `python -m src.matching.pipeline` (definitions in `sql/03_create_result_tables.sql`).
+Settings such as tolerances, fee rates and delay windows are in `src/config.py`.
+
+| Table | Grain | Key columns |
+|---|---|---|
+| `matches` | one link between an order and a settlement row, payout or deposit | `link_type` (sale, duplicate, refund, chargeback), `match_pass` (1 exact, 2 rules, 3 batch, 4 cash), `confidence`, `amount_diff`, `delay_days` |
+| `review_queue` | one settlement row a person must decide on | `candidate_order_ids`, `candidate_count`, `reason`: ambiguous (more than one order fits) or unconfirmed (a possible settlement for an otherwise-missing order, not proven); `detail` says why |
+| `unmatched_sales` | one order with no sale link | `status`: in_review, unconfirmed, batch_exception, no_settlement_found |
+| `unmatched_settlements` | one settlement row linked to no order | `status`: in_review, batch_exception, refund_no_reference, chargeback_no_reference, no_order_found |
+| `batch_exceptions` | one Swiggy/Zomato store-week that disagrees with POS or had refunds | `flags`: over_count, under_count, missing_payout, amount_gap, refund |
+| `anomalies` | one problem | `reason_code`: duplicate, short_paid, over_paid, delayed, missing (no possible settlement row in any channel), unconfirmed (a possible row exists but is not proven), refund, chargeback, cash_short; `order_id` is NULL for payout- or deposit-level problems |
+
+The ground truth is never loaded into this database. `python -m src.evaluation.evaluate` reads it
+separately and writes scores to `data/processed/evaluation_*.csv`.
