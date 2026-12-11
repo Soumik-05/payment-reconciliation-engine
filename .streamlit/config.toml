@@ -1,0 +1,11 @@
+# Streamlit settings for the dashboard in /app. Streamlit reads this file when the app is
+# started from the project root.
+
+# Chart colours, in the order series are drawn: blue, orange, aqua, yellow, magenta, green,
+# violet, red. Each set was checked for colour-blind separation against its own background,
+# which is why light and dark mode have slightly different shades of the same hues.
+[theme.light]
+chartCategoricalColors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+
+[theme.dark]
+chartCategoricalColors = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
