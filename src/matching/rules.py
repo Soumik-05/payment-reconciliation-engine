@@ -8,17 +8,27 @@ A settlement row and an order are candidates when:
   - the settlement date is inside the channel's delay window.
 
 A pair is matched only if each side has exactly one candidate. Anything else goes to the
-review queue with reason "ambiguous": a wrong match is worse than no match.
+review queue with reason "ambiguous": a wrong match is worse than no match. Its sub_reason says
+which way it is ambiguous:
+  twin_pair           several orders fit this payment (look-alike orders)
+  possible_duplicate  this payment fits one order, but that order also fits another payment
 
 Pure function: DataFrames in, DataFrames out.
 """
 
+import numpy as np
 import pandas as pd
 
 from src import config
 from src.matching.schema import MATCH_COLUMNS, REVIEW_COLUMNS
 
 STORE_IN_NARRATION = r"^UPI/\d{12}/(STORE\d{2})/"
+
+# Plain-words detail for each sub_reason code of an ambiguous review row.
+AMBIGUOUS_DETAIL = {
+    "twin_pair": "more than one order fits store, amount and date",
+    "possible_duplicate": "its only possible order also fits another payment",
+}
 
 
 def expected_net(amounts, fee_rates):
@@ -109,6 +119,8 @@ def match_rules(sales, settlements):
         candidate_count=("order_id", "count"),
     )
     review_queue["reason"] = "ambiguous"
-    review_queue["detail"] = "more than one order fits store, amount and date"
+    review_queue["sub_reason"] = np.where(review_queue["candidate_count"] > 1,
+                                          "twin_pair", "possible_duplicate")
+    review_queue["detail"] = review_queue["sub_reason"].map(AMBIGUOUS_DETAIL)
 
     return matches[MATCH_COLUMNS].reset_index(drop=True), review_queue[REVIEW_COLUMNS]

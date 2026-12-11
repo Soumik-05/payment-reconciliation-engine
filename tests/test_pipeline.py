@@ -59,8 +59,9 @@ def test_missing_only_when_no_candidate_exists_otherwise_unconfirmed():
 
     assert results["matches"].empty                       # nothing is proven, so nothing is matched
     review = results["review_queue"]
-    assert review[["settlement_id", "candidate_order_ids", "reason"]].values.tolist() == [
-        ["BK1", "ORD0000002", "unconfirmed"], ["GW1", "ORD0000001", "unconfirmed"]]
+    assert review[["settlement_id", "candidate_order_ids", "reason", "sub_reason"]].values.tolist() == [
+        ["BK1", "ORD0000002", "unconfirmed", "narration_truncated"],
+        ["GW1", "ORD0000001", "unconfirmed", "amount_differs"]]
     statuses = dict(zip(results["unmatched_sales"]["order_id"], results["unmatched_sales"]["status"]))
     assert statuses == {"ORD0000001": "unconfirmed", "ORD0000002": "unconfirmed",
                         "ORD0000003": "no_settlement_found"}

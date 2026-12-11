@@ -44,8 +44,7 @@ payments_per_decision AS (
     SELECT d.decision_id,
            COUNT(*)                                          AS payments,
            SUM(q.settled_amount)                             AS amount,
-           -- "amount differs" is the detail text the matcher writes for those rows
-           MAX(CASE WHEN q.detail LIKE '%amount differs%' THEN 1 ELSE 0 END) AS amount_differs,
+           MAX(CASE WHEN q.sub_reason = 'amount_differs' THEN 1 ELSE 0 END) AS amount_differs,
            STRING_AGG(DISTINCT q.channel, '/' ORDER BY q.channel) AS channels,
            CAST(DATE_TRUNC('month', MIN(q.settlement_ts)) AS DATE) AS month
     FROM review_queue q

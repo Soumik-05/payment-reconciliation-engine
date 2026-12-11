@@ -41,7 +41,7 @@ def test_cut_off_narration_with_fitting_amount_is_unconfirmed():
 
     assert review[["settlement_id", "candidate_order_ids", "reason"]].values.tolist() == [
         ["BK1", "ORD0000001", "unconfirmed"]]
-    assert review.iloc[0]["detail"] == unconfirmed.STORE_NOT_READABLE
+    assert review.iloc[0]["sub_reason"] == "narration_truncated"
 
 
 def test_amount_mismatch_without_reference_is_unconfirmed():
@@ -52,7 +52,7 @@ def test_amount_mismatch_without_reference_is_unconfirmed():
 
     assert review[["settlement_id", "candidate_order_ids", "candidate_count"]].values.tolist() == [
         ["GW1", "ORD0000001", 1]]
-    assert review.iloc[0]["detail"] == unconfirmed.AMOUNT_DIFFERS
+    assert review.iloc[0]["sub_reason"] == "amount_differs"
 
 
 def test_every_plausible_order_is_listed_on_the_row():

@@ -73,7 +73,7 @@ def print_summary(sales, settlements, results):
     print(f"Settlement rows linked:  {matches['settlement_id'].nunique():,} of {len(settlements):,}")
 
     print("\nReview queue rows by reason")
-    print(results["review_queue"].groupby(["reason", "detail"]).size().to_string())
+    print(results["review_queue"].groupby(["reason", "sub_reason"]).size().to_string())
     print("\nUnmatched sales by status")
     print(results["unmatched_sales"]["status"].value_counts().to_string())
     print("\nUnmatched settlement rows by status")

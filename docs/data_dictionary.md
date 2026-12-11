@@ -86,7 +86,7 @@ Settings such as tolerances, fee rates and delay windows are in `src/config.py`.
 | Table | Grain | Key columns |
 |---|---|---|
 | `matches` | one link between an order and a settlement row, payout or deposit | `link_type` (sale, duplicate, refund, chargeback), `match_pass` (1 exact, 2 rules, 3 batch, 4 cash), `confidence`, `amount_diff`, `delay_days` |
-| `review_queue` | one settlement row a person must decide on | `candidate_order_ids`, `candidate_count`, `reason`: ambiguous (more than one order fits) or unconfirmed (a possible settlement for an otherwise-missing order, not proven); `detail` says why |
+| `review_queue` | one settlement row a person must decide on | `candidate_order_ids`, `candidate_count`, `reason`: ambiguous (more than one order fits) or unconfirmed (a possible settlement for an otherwise-missing order, not proven); `sub_reason`: twin_pair, possible_duplicate (ambiguous) or narration_truncated, amount_differs (unconfirmed); `detail` is the sub_reason in plain words |
 | `unmatched_sales` | one order with no sale link | `status`: in_review, unconfirmed, batch_exception, no_settlement_found |
 | `unmatched_settlements` | one settlement row linked to no order | `status`: in_review, batch_exception, refund_no_reference, chargeback_no_reference, no_order_found |
 | `batch_exceptions` | one Swiggy/Zomato store-week that disagrees with POS or had refunds | `flags`: over_count, under_count, missing_payout, amount_gap, refund |

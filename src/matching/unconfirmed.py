@@ -5,9 +5,9 @@ Runs after passes 1-4, on the orders still without a sale link (and not already 
 and the payment rows still unused. A row is a plausible candidate for an order when it is
 in a channel the order could use, inside that channel's delay window, and either:
 
-  - store not readable: the bank narration was cut off before the store code, but the
+  - narration_truncated: the bank narration was cut off before the store code, but the
     amount fits the order (same test as pass 2), or
-  - amount differs: same store, no order reference, gross within
+  - amount_differs: same store, no order reference, gross within
     PLAUSIBLE_AMOUNT_GAP_RATE of the order amount (a short or over payment, perhaps).
 
 Plausible is not proven, so nothing is matched here. Each candidate row goes to the review
@@ -23,8 +23,11 @@ from src import config
 from src.matching import rules
 from src.matching.schema import REVIEW_COLUMNS
 
-STORE_NOT_READABLE = "store not readable in narration; amount and date fit"
-AMOUNT_DIFFERS = "same store and date window; amount differs and no order reference"
+# Plain-words detail for each sub_reason code of an unconfirmed review row.
+UNCONFIRMED_DETAIL = {
+    "narration_truncated": "store not readable in narration; amount and date fit",
+    "amount_differs": "same store and date window; amount differs and no order reference",
+}
 
 
 def plausible_pairs(orders, settlements):
@@ -38,12 +41,12 @@ def plausible_pairs(orders, settlements):
     gross_close = ((pairs["gross_amount"] - pairs["amount"]).abs()
                    <= config.PLAUSIBLE_AMOUNT_GAP_RATE * pairs["amount"])
 
-    pairs["detail"] = np.select(
+    pairs["sub_reason"] = np.select(
         [store_unknown & rules.net_fits(pairs), same_store & gross_close],
-        [STORE_NOT_READABLE, AMOUNT_DIFFERS],
+        ["narration_truncated", "amount_differs"],
         default="",
     )
-    return pairs[pairs["detail"] != ""]
+    return pairs[pairs["sub_reason"] != ""]
 
 
 def find_unconfirmed(orders, settlements):
@@ -60,7 +63,8 @@ def find_unconfirmed(orders, settlements):
         settled_amount=("gross_amount", "first"),
         candidate_order_ids=("order_id", rules.join_ids),
         candidate_count=("order_id", "count"),
-        detail=("detail", "first"),
+        sub_reason=("sub_reason", "first"),   # a row is either cut off or same-store, never both
     )
     review["reason"] = "unconfirmed"
+    review["detail"] = review["sub_reason"].map(UNCONFIRMED_DETAIL)
     return review[REVIEW_COLUMNS]

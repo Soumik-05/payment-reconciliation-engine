@@ -19,7 +19,8 @@ REVIEW_COLUMNS = [
     "settlement_id", "channel", "store_id", "settlement_ts", "settled_amount",
     "candidate_order_ids", "candidate_count",
     "reason",           # ambiguous, unconfirmed
-    "detail",           # why it could not be matched automatically
+    "sub_reason",       # twin_pair, possible_duplicate, narration_truncated, amount_differs
+    "detail",           # the sub_reason in plain words
 ]
 
 UNMATCHED_SALES_COLUMNS = [

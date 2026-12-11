@@ -46,6 +46,19 @@ def test_same_amount_same_store_same_day_pair_goes_to_review():
     assert set(review["reason"]) == {"ambiguous"}
     assert set(review["candidate_order_ids"]) == {"ORD0000001, ORD0000002"}
     assert set(review["candidate_count"]) == {2}
+    assert set(review["sub_reason"]) == {"twin_pair"}
+
+
+def test_one_order_fitting_two_payments_is_a_possible_duplicate():
+    # One order, but two settlement rows with no reference both fit it: one may be a duplicate.
+    sales = make_sales([card_order("ORD0000001")])
+    settlements = make_settlements([gateway_row("GW1", CARD_NET), gateway_row("GW2", CARD_NET)])
+    matches, review = rules.match_rules(sales, settlements)
+
+    assert matches.empty
+    assert review[["settlement_id", "candidate_order_ids", "sub_reason"]].values.tolist() == [
+        ["GW1", "ORD0000001", "possible_duplicate"], ["GW2", "ORD0000001", "possible_duplicate"]]
+    assert set(review["reason"]) == {"ambiguous"}
 
 
 def test_no_match_outside_window_tolerance_or_store():

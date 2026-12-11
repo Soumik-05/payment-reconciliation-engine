@@ -31,7 +31,9 @@ CREATE TABLE review_queue (
     candidate_order_ids  VARCHAR(500),
     candidate_count      INTEGER,
     reason               VARCHAR(20)    NOT NULL, -- ambiguous, unconfirmed
-    detail               VARCHAR(100)
+    sub_reason           VARCHAR(30)    NOT NULL, -- twin_pair, possible_duplicate,
+                                                  -- narration_truncated, amount_differs
+    detail               VARCHAR(100)             -- the sub_reason in plain words
 );
 
 -- Orders with no sale link, and why.
