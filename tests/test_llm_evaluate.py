@@ -1,0 +1,101 @@
+"""Tests for the AI explanation evaluation (src/llm/evaluate_explanations.py)."""
+
+import pandas as pd
+
+from src.llm import evaluate_explanations
+
+
+def row(rule, model_action, result, source, from_cache=False, attempts=1, seconds=1.0,
+        in_sample=True, tier="1 quick confirm", first_rule=None):
+    has_reply = result not in ("model_unavailable", "not_in_sample")
+    return {"rule_action": rule, "first_rule_action": first_rule or rule,
+            "model_action": model_action, "guardrail_result": result,
+            "source": source, "from_cache": from_cache if has_reply else None,
+            "api_attempts": attempts if has_reply else None,
+            "prompt_tokens": 500 if has_reply else None,
+            "completion_tokens": 100 if has_reply else None,
+            "api_seconds": seconds if has_reply else None,
+            "model": "test-model" if has_reply else None,
+            "in_sample": in_sample, "tier": tier, "channels": "gateway",
+            "review_reasons": "narration_truncated"}
+
+
+EXPLANATIONS = pd.DataFrame([
+    row("confirm_match", "confirm_match", "passed", "model"),
+    row("confirm_match", "pick_between_orders", "passed", "model", from_cache=True),
+    row("check_duplicate", "check_duplicate", "unknown_number_or_id", "template", attempts=2,
+        tier="3 money question"),
+    row("check_duplicate", None, "invalid_reply", "template", tier="3 money question"),
+    row("confirm_match", None, "model_unavailable", "template"),
+    # The model went down on this decision after 6 failed requests: no reply, but they count.
+    {**row("pick_between_orders", None, "model_unavailable", "template", tier="2 pairing only"),
+     "from_cache": False, "api_attempts": 6, "api_seconds": 60.0},
+    # Outside the sample: never sent to the model, so it must not count anywhere.
+    row("confirm_match", None, "not_in_sample", "template", in_sample=False),
+    row("confirm_match", None, "not_in_sample", "template", in_sample=False),
+])
+
+
+def measure(table, name):
+    return table.set_index("measure").loc[name]
+
+
+def test_rates_use_the_sample_and_valid_replies_only():
+    quality = evaluate_explanations.quality_table(EXPLANATIONS)
+    assert measure(quality, "decisions in the sample (out of all decisions)")[["part", "whole"]].tolist() == [6, 8]
+    assert measure(quality, "sample decisions with a reply from the model")[["part", "whole"]].tolist() == [4, 6]
+    agree = measure(quality, "suggested action agrees with review reason: refined rule (after)")
+    assert agree[["part", "whole", "pct"]].tolist() == [2, 3, 66.7]
+    rejected = measure(quality, "guardrail rejected: number or ID not in evidence")
+    assert rejected[["part", "whole", "pct"]].tolist() == [1, 3, 33.3]
+    template = measure(quality, "explanations shown as template (out of all decisions)")
+    assert template[["part", "whole"]].tolist() == [6, 8]
+
+
+def test_composition_compares_sample_with_all_decisions():
+    table = evaluate_explanations.composition_table(EXPLANATIONS)
+    tiers = table[table["dimension"] == "tier"].set_index("value")
+    assert tiers.loc["1 quick confirm", ["all_decisions", "sample"]].tolist() == [5, 3]
+    assert tiers.loc["1 quick confirm", "sample_pct"] == 50.0      # 3 of the 6 in the sample
+    # 3 decisions have a model action; 2 of them are tier 1.
+    assert tiers.loc["1 quick confirm", ["answered", "answered_pct"]].tolist() == [2, 66.7]
+
+
+def test_agreement_by_action():
+    table = evaluate_explanations.agreement_by_action(EXPLANATIONS).set_index("rule_action")
+    assert table.loc["confirm_match", ["answered", "agrees", "pct"]].tolist() == [2, 1, 50.0]
+    assert table.loc["check_duplicate", ["answered", "agrees", "pct"]].tolist() == [1, 1, 100.0]
+
+
+def test_cost_counts_retries_tokens_and_cache_in_the_sample():
+    cost = evaluate_explanations.cost_table(EXPLANATIONS).set_index("measure")["value"]
+    assert cost["API requests behind the sample's answers, including retries"] == 5 + 6
+    assert cost["API requests made in the latest run (the rest came from the cache)"] == 4 + 6
+    assert cost["total tokens"] == 4 * 600
+    assert cost["seconds waiting for the API, including retry waits"] == 4 * 1.0 + 60.0
+    assert cost["model that wrote the answers"] == "test-model"   # from the rows, not config
+
+
+def test_claim_rejections_are_counted_separately():
+    explanations = pd.concat([EXPLANATIONS, pd.DataFrame([
+        row("check_overpayment", "check_overpayment", "claim_contradicts_evidence", "template")])],
+        ignore_index=True)
+    quality = evaluate_explanations.quality_table(explanations)
+    claims = measure(quality, "guardrail rejected: claim contradicts evidence")
+    assert claims[["part", "whole"]].tolist() == [1, 4]      # 1 of the 4 valid replies
+
+
+def test_agreement_before_and_after_the_rule_refinement():
+    # The model said check_overpayment; the first rule said pick_between_orders, the refined
+    # rule says check_overpayment. So it is a disagreement before and an agreement after.
+    explanations = pd.concat([EXPLANATIONS, pd.DataFrame([
+        row("check_overpayment", "check_overpayment", "passed", "model",
+            first_rule="pick_between_orders")])], ignore_index=True)
+    quality = evaluate_explanations.quality_table(explanations)
+    before = measure(quality, "suggested action agrees with review reason: first rule (before refinement)")
+    after = measure(quality, "suggested action agrees with review reason: refined rule (after)")
+    assert before[["part", "whole"]].tolist() == [2, 4]
+    assert after[["part", "whole"]].tolist() == [3, 4]
+    changed = measure(quality, "sample decisions whose rule action changed with the refinement")
+    assert changed[["part", "whole"]].tolist() == [1, 7]
+

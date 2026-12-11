@@ -75,3 +75,23 @@ CONFIDENCE = {
     "cash_ok": 0.90,                    # pass 4: cash order inside a deposit that agrees
     "cash_mismatch": 0.70,              # pass 4: cash order inside a deposit that does not agree
 }
+
+# ---------------------------------------------------------------------------
+# AI explanations of review decisions (src/llm)
+# ---------------------------------------------------------------------------
+# The model only writes text about results the matcher already computed. It never matches.
+LLM_MODEL = "openai/gpt-oss-20b"      # Groq production model; has its own daily token limit
+LLM_REASONING_EFFORT = "low"          # this model thinks before it answers; "low" keeps that short
+LLM_TEMPERATURE = 0                   # always pick the most likely words, so answers repeat
+LLM_SEED = 42                         # fixed seed, like the rest of the project
+LLM_MAX_OUTPUT_TOKENS = 1000          # thinking + answer; the answer itself is about 80 tokens
+LLM_TIMEOUT_SECONDS = 30              # give up on one request after this long
+LLM_MAX_ATTEMPTS = 6                  # first try + 5 retries
+LLM_RETRY_WAIT_SECONDS = 2            # waits of 2, 4, 8, 16, 32 seconds (about 1 minute)
+LLM_MAX_WAIT_SECONDS = 120            # a longer wait asked by the API means a daily limit: stop
+LLM_MAX_EXPLANATION_CHARS = 400       # "1-2 sentences": a longer explanation is not accepted
+LLM_CACHE_DIR = PROCESSED_DIR / "llm_cache"   # one JSON file per answered prompt
+LLM_SAMPLE_SIZE = 150                 # decisions the model is asked about (stratified sample);
+                                      # about 130K tokens, under the 200K-a-day limit
+LLM_REVIEW_EXPORT_SIZE = 20           # sample explanations exported for a person to mark
+LLM_REVIEW_EXPORT_PATH = ROOT / "docs" / "ai_explanation_review.md"

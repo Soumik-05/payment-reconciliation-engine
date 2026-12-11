@@ -1,5 +1,7 @@
 """Review queue page: how much review work there is, and each payment with its possible orders."""
 
+import duckdb
+import pandas as pd
 import streamlit as st
 
 from charts import bar_chart
@@ -8,6 +10,14 @@ from queries import run_query
 
 decisions = run_query("08_review_decisions.sql")
 cases = run_query("10_review_candidates.sql")
+
+# AI explanations: one per decision. The table exists only after src/llm/explainer.py has run.
+try:
+    explanations = run_query("13_ai_explanations.sql")
+except duckdb.CatalogException:
+    explanations = pd.DataFrame(
+        columns=["decision_id", "ai_explanation", "suggested_action", "explanation_source"])
+cases = cases.merge(explanations, on="decision_id", how="left")
 
 total = decisions[decisions["breakdown"] == "total"].iloc[0]
 by_tier = decisions[decisions["breakdown"] == "by tier"]
@@ -90,8 +100,19 @@ with st.container(border=True):
     st.subheader("Review cases")
     st.caption(
         "Each row is one payment and one order it might belong to, so a payment with two "
-        "possible orders shows as two rows. Source: sql/10_review_candidates.sql"
+        "possible orders shows as two rows. Payments that share a possible order form one "
+        "decision. Source: sql/10_review_candidates.sql"
     )
+    st.caption(
+        "**AI explanation** and **Suggested action** are advice for the reviewer, one per "
+        "decision; nothing is matched automatically. The model is asked only about a "
+        "stratified evaluation sample of decisions, and writes from the evidence only. Every "
+        "other decision, and any sample answer the guardrail rejects, shows a template built "
+        "from the evidence and the rule's action, marked **Written by: template**. "
+        "Source: sql/13_ai_explanations.sql"
+    )
+    if explanations.empty:
+        st.info("No AI explanations yet. Run `python -m src.llm.explainer` to add them.")
     with st.container(horizontal=True, vertical_alignment="bottom"):
         channels = st.pills(
             "Channel",
@@ -132,8 +153,25 @@ with st.container(border=True):
     st.dataframe(
         shown,
         hide_index=True,
+        column_order=[
+            "settlement_id", "suggested_action", "ai_explanation", "explanation_source",
+            "decision_id", "channel", "reason", "sub_reason", "payment_store_id",
+            "settlement_ts", "settled_amount", "possible_order_id", "order_store_id",
+            "order_ts", "order_amount", "payment_method", "amount_gap_rs",
+            "candidate_count", "detail",
+        ],
         column_config={
             "settlement_id": st.column_config.TextColumn("Payment", pinned=True),
+            "suggested_action": st.column_config.TextColumn(
+                "Suggested action", help="Advice only: the reviewer decides."),
+            "ai_explanation": st.column_config.TextColumn(
+                "AI explanation", width="large",
+                help="Checked by the guardrail: every number and ID is in the evidence."),
+            "explanation_source": st.column_config.TextColumn(
+                "Written by",
+                help="model: the model's text (evaluation sample, passed the guardrail). "
+                     "template: built from the evidence by code, not by the model."),
+            "decision_id": "Decision",
             "channel": "Channel",
             "reason": "Reason",
             "sub_reason": "Why",

@@ -251,6 +251,97 @@ Nearly half of the decisions (518 of 1,047, 49.5%, all bank payments) are yes/no
 confirmations. Only the 251 money questions, 9.7 a week, need real investigation, most of them
 in the wallet (133) and gateway (91) channels.
 
+## AI exception explainer
+
+Each review decision gets a short plain-English explanation and a suggested next step, so a
+reviewer can see at a glance why a payment is waiting and what to check. The explainer
+(`src/llm/`) only writes text about results the matcher has already computed. It never
+matches, never changes an amount and never calculates: its only output is the
+`ai_explanations` table, and the reviewer makes every decision.
+
+**How it works**
+
+1. **Evidence from the database only.** For each decision, code builds an evidence packet: the
+   payments, their possible orders, amounts, dates and review reasons, and for every
+   payment-order pair the gap (paid minus order), whether it was paid less, more or the same,
+   and whether the reference and the store match (the reference uses the matcher's own pass-1
+   rule). Every comparison is worked out in Python, so the model has nothing to calculate.
+2. **The model** (`openai/gpt-oss-20b` through the Groq API) answers in a strict JSON format
+   that the API enforces: an explanation of at most two sentences, one suggested action from a
+   fixed list (`confirm_match`, `pick_between_orders`, `raise_short_payment_claim`,
+   `check_overpayment`, `check_duplicate`, `investigate_missing`) and three true/false claims
+   (`reference_matches`, `store_matches`, `amount_matches`). Temperature is 0 with a fixed
+   seed, and every answer is cached locally, so a re-run makes no new API calls.
+3. **Guardrails.** An answer is shown only if it passes two checks:
+   - *Number and ID check:* every number and ID in the explanation must appear in its evidence.
+   - *Claim check:* each true/false claim must agree with the evidence. Words cannot be checked
+     by pattern matching: an earlier explanation said a reference matched when the evidence
+     showed none, and every number in it was correct. The claims make that kind of error
+     checkable.
+
+   If an answer fails a check, or the model is unavailable, the reviewer sees a template
+   explanation built from the evidence by code, with the action the review reason implies,
+   marked "template".
+
+**Evaluation** (`src/llm/evaluate_explanations.py`)
+
+The model was asked about a stratified sample of 150 of the 1,047 review decisions,
+proportional across tiers, channels and review reasons: every share is within 0.4 points of
+all decisions, and the sample includes 9 of the 60 `possible_duplicate` decisions. All 150
+answers come from the same model. The yardstick is the action each decision's review reason
+implies by a fixed rule; no ground truth is used.
+
+| Measure | Result |
+|---|---|
+| Valid replies | 150 of 150 |
+| Suggested action agrees with the rule: first rule | 146 of 150 (97.3%) |
+| Suggested action agrees with the rule: refined rule | **148 of 150 (98.7%)** |
+| Rejected: number or ID not in evidence | 0 of 150 |
+| Rejected: claim contradicts evidence | 1 of 150 (0.7%) |
+| API requests, including retries after rate limits | 274 |
+| Tokens | 129,510 (103,154 prompt + 26,356 completion) |
+| Time waiting for the API | 515.7 s (1.88 s per request) |
+
+The rule was refined after reviewing the model's disagreements. When every payment in a
+decision is more than every possible order, no order fits, so choosing between orders is the
+wrong first step: the refined rule gives `check_overpayment` where the first rule gave
+`pick_between_orders`. This changed the rule's action for 2 of the 150 sample decisions, and
+the agreement was recomputed from the cached answers with no new API calls. Of the 2
+remaining disagreements, one is a model error (`check_duplicate` for two equal payments and
+two equal orders) and the other is the answer the claim check rejected.
+
+**Human review** ([`docs/ai_explanation_review.md`](docs/ai_explanation_review.md))
+
+20 explanations, picked at random (seed 42) from the 150, were marked by hand as clear and
+correct or not: **15 of 20 yes**. All 20 had passed both guardrails, so the 5 failures are the
+kind the automatic checks cannot see:
+
+- **Overconfident "confirmed" wording on truncated narrations** (4 of the 11
+  `narration_truncated` explanations reviewed). The bank narration was cut off, so the store
+  is unknown, which is exactly why the payment is in review. Yet the explanation says the
+  payment should be confirmed because the amount matches. The numbers and the claims were
+  right (`store_matches` false), so neither check fails: the problem is the conclusion, not a
+  fact.
+- **Wrong channel vocabulary** (1 of 20). The explanation of a wallet payment mentions a "bank
+  narration". The claims say nothing about the channel, and the text has no wrong number or ID.
+
+**Limitations**
+
+- **Free-tier token limits.** The free Groq tier allows 200,000 tokens a day per model and
+  8,000 a minute (from the API's rate-limit responses). The first model tried,
+  `openai/gpt-oss-120b`, reached its daily limit before the sample was finished, so the
+  evaluation was run on `openai/gpt-oss-20b`, which has its own limit. The 150-decision sample
+  used 129,510 tokens; explaining every decision would not fit in one day's free limit, so
+  decisions outside the sample show the template.
+- **Sample-based evaluation.** The figures cover 150 of 1,047 decisions. Agreement is measured
+  against a rule, not against ground truth, and the human review covers 20 explanations marked
+  by one person.
+- **The refined rule was checked on the same sample.** It was changed after looking at this
+  sample's disagreements, so the 148 of 150 figure is not an independent test; the 146 of 150
+  figure is the one measured before any change.
+- **Answers can change between runs.** The answer cache is not committed. A fresh run, or an
+  update to the model behind the API, can produce different wording.
+
 ## Dashboard
 
 A Streamlit dashboard in `app/` opens `data/recon.duckdb` read-only and gets its numbers by
@@ -269,7 +360,9 @@ card names the SQL file behind it.
 
 - **Review queue:** review workload cards, decisions by tier and channel, and a filterable
   table of every payment in review with its candidate orders (filter by channel, by reason, or
-  search by payment or order id).
+  search by payment or order id). Each row also shows the **AI explanation** and **Suggested
+  action** for its decision, and a "Written by" column that says whether the text came from
+  the model or from the template.
 
   ![Review queue page](docs/images/review_queue.png)
 
@@ -301,10 +394,16 @@ python -m src.matching.pipeline
 # 5. Evaluate against the answer key (writes data/processed/evaluation_*.csv)
 python -m src.evaluation.evaluate
 
-# 6. Run the tests
+# 6. Optional: AI explanations for the review queue. Needs a Groq API key in a
+#    .env file in the project root (GROQ_API_KEY=...); .env is never committed.
+python -m src.llm.explainer               # asks the model about the sample, writes ai_explanations
+python -m src.llm.evaluate_explanations   # writes data/processed/llm_evaluation_*.csv
+python -m src.llm.review_export           # writes docs/ai_explanation_review.md (never overwrites it)
+
+# 7. Run the tests (no API calls: the explainer tests use a fake model)
 python -m pytest
 
-# 7. Run the dashboard (opens at http://localhost:8501)
+# 8. Run the dashboard (opens at http://localhost:8501)
 streamlit run app/streamlit_app.py
 ```
 
@@ -339,6 +438,30 @@ formats (which change over time), bank-holiday-aware settlement windows, fee rat
 by card type and contract, chargebacks that arrive weeks after the sale, and a labelled
 sample of real transactions to measure precision and recall honestly.
 
+## Future work
+
+- **Prompt fixes for the two failure patterns.** Tell the model that a truncated narration
+  means the store is unknown, so the explanation must say the store needs checking instead of
+  calling the payment confirmed; and give it the channel's own words, so a wallet or gateway
+  payment is never described with bank terms such as "narration". Then repeat the human
+  review on a fresh sample.
+- **Learning from reviewer feedback.** Every decision a reviewer makes is a label. Collected
+  over time, these labels could re-tune the tolerances and delay windows in `src/config.py`,
+  validated on held-out labelled data rather than the data they were tuned on, and train a
+  supervised model that ranks the candidate orders for ambiguous cases, so the reviewer sees
+  the most likely order first. The reviewer would still make the decision.
+- **LLM-proposed rule changes, under control.** A model could read reviewer decisions and
+  propose rule changes, such as a new tolerance. Each proposal would be stored as data rather
+  than code, validated on a held-out set, run in shadow mode next to the live rules without
+  affecting any match, approved by a person, and versioned rather than deleted. Matching rules
+  in finance must be auditable and reversible: it must always be possible to say which rule
+  version produced a match, and to roll a change back.
+- **Model instructions and rule follow-ups.** On the next model run, update the instructions
+  so `check_overpayment` also covers a payment that is more than every possible order (they
+  still describe one order, paid more; they were left unchanged so the cached answers stay
+  valid). Also decide whether a payment that is less than every possible order should become a
+  short-payment check; today it goes to `pick_between_orders`.
+
 ## Tech stack
 
 - Python 3.13
@@ -347,21 +470,24 @@ sample of real transactions to measure precision and recall honestly.
 - DuckDB 2.0.1: single-file database (`data/recon.duckdb`); all SQL is standard and portable
   to PostgreSQL
 - Streamlit 1.68.0: dashboard
-- pytest 9.2.0: 38 tests with small hand-made examples for every matching module
+- groq 1.7.0, python-dotenv 1.2.4: AI exception explainer (Groq API; the key is read from `.env`)
+- pytest 9.2.0: 80 tests with small hand-made examples for every matching module, and a fake
+  model for the explainer
 
 ## Project structure
 
 ```
 data/raw/              synthetic POS and settlement files
 data/ground_truth/     answer key, read only by src/evaluation
-data/processed/        evaluation results (generated)
+data/processed/        evaluation results and the model's answer cache (generated)
 sql/                   table definitions and analysis queries
 src/generate_data.py   synthetic data generator
 src/ingest/            parsers and data-quality checks
 src/matching/          the four passes, unconfirmed check, anomalies, pipeline
 src/evaluation/        scoring against the answer key
+src/llm/               AI exception explainer: model client, guardrail, sample, evaluation, review export
 src/config.py          every threshold, tolerance, fee rate and delay window
 tests/                 pytest tests
 app/                   Streamlit dashboard
-docs/                  data dictionary
+docs/                  data dictionary, human review of AI explanations
 ```
