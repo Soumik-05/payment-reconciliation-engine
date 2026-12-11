@@ -11,7 +11,8 @@ from queries import run_query
 decisions = run_query("08_review_decisions.sql")
 cases = run_query("10_review_candidates.sql")
 
-# AI explanations: one per decision. The table exists only after src/llm/explainer.py has run.
+# AI explanations: one per decision. The table exists after src/llm/explainer.py has run, or
+# after src/build_database.py has loaded the saved copy (data/ai/ai_explanations.csv).
 try:
     explanations = run_query("13_ai_explanations.sql")
 except duckdb.CatalogException:

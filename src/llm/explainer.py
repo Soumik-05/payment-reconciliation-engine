@@ -21,7 +21,8 @@ decision in the sample:
      reason implies, are shown instead.
 
 The model only writes text. It never changes a match, an amount or the review queue: the
-only table this module writes is ai_explanations.
+only table this module writes is ai_explanations, which is also saved to
+data/ai/ai_explanations.csv (src/llm/export_explanations.py) for the deployed dashboard.
 
 Run:  python -m src.llm.explainer
 """
@@ -32,7 +33,7 @@ import time
 import pandas as pd
 
 from src import config, db
-from src.llm import client
+from src.llm import client, export_explanations
 from src.llm.guardrail import contradicted_claims, unknown_ids_and_numbers
 from src.llm.sample import random_order, stratified_sample
 from src.matching.exact import order_reference
@@ -360,6 +361,7 @@ def main():
     db.load_table(con, "ai_explanations", explanations)
     con.close()
     print_summary(explanations, time.perf_counter() - start)
+    export_explanations.main()   # keep the committed file the deployed dashboard loads in step
 
 
 if __name__ == "__main__":

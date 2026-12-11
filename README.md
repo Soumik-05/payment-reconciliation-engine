@@ -81,12 +81,14 @@ flowchart TB
     REV["Finance reviewer<br/>ambiguous + unconfirmed cases"]
 
     subgraph ANA["4 · Analytics"]
-        SQL["sql/04–11<br/>match rate · leakage · delay · workload"]
+        SQL["sql/04–13<br/>match rate · leakage · delay · workload"]
         DASH["Streamlit dashboard<br/>Overview · Channels · Review queue"]
         SQL --> DASH
     end
 
     EVAL["5 · Evaluation · evaluate.py<br/>precision · recall · false matches"]
+
+    LLM["AI explainer · src/llm/<br/>gpt-oss-20b via Groq<br/>guardrails: number/ID + claim check"]
 
     POS --> PAR
     SET --> PAR
@@ -95,6 +97,8 @@ flowchart TB
     AN --> OUT
     OUT --> SQL
     OUT -->|review_queue| REV
+    OUT -->|review_queue| LLM
+    LLM -->|"ai_explanations<br/>Review queue page"| DASH
     OUT --> EVAL
     GT -.->|only evaluation reads this| EVAL
 ```
@@ -368,6 +372,24 @@ card names the SQL file behind it.
 
 - **About:** what the project does, the synthetic-data notice and the main limitations.
 
+### Deploying on Streamlit Community Cloud
+
+The database is not in the repository (`*.duckdb` is ignored), so the app builds it itself:
+
+- **First start:** if `data/recon.duckdb` is missing, `app/streamlit_app.py` runs
+  `src/build_database.py` behind a spinner. It ingests the committed raw files, runs the
+  matching pipeline, and loads the saved AI explanations. `st.cache_resource` makes this run
+  once per server: a visitor who arrives during the build waits for the same build, and later
+  visitors skip it. On the development laptop the build printed `Built data/recon.duckdb in
+  9.3 s` (8.4 s on a second run); Community Cloud's shared machines may be slower.
+- **No API key:** the deployed app never calls the model or needs `GROQ_API_KEY`. The AI
+  explanations come from `data/ai/ai_explanations.csv`, a committed copy of the
+  `ai_explanations` table written by `src/llm/export_explanations.py` (the explainer runs it
+  at the end of every run). The app therefore shows the explanations of the last explainer
+  run.
+- **Settings:** repository `Soumik-05/payment-reconciliation-engine`, branch `main`, main file
+  `app/streamlit_app.py`, and Python 3.13 under Advanced settings. No secrets are needed.
+
 ## How to run
 
 Requires Python 3.13. Run every command from the project root.
@@ -390,6 +412,9 @@ python -m src.ingest.run_ingest
 
 # 4. Match (prints links per pass, review queue and anomalies)
 python -m src.matching.pipeline
+#    Or steps 3 and 4 plus the saved AI explanations in one command
+#    (what the dashboard runs on first start when data/recon.duckdb is missing):
+python -m src.build_database
 
 # 5. Evaluate against the answer key (writes data/processed/evaluation_*.csv)
 python -m src.evaluation.evaluate
@@ -397,13 +422,16 @@ python -m src.evaluation.evaluate
 # 6. Optional: AI explanations for the review queue. Needs a Groq API key in a
 #    .env file in the project root (GROQ_API_KEY=...); .env is never committed.
 python -m src.llm.explainer               # asks the model about the sample, writes ai_explanations
+                                          # and saves it to data/ai/ai_explanations.csv
+python -m src.llm.export_explanations     # saves the table to that file again (no API calls)
 python -m src.llm.evaluate_explanations   # writes data/processed/llm_evaluation_*.csv
 python -m src.llm.review_export           # writes docs/ai_explanation_review.md (never overwrites it)
 
 # 7. Run the tests (no API calls: the explainer tests use a fake model)
 python -m pytest
 
-# 8. Run the dashboard (opens at http://localhost:8501)
+# 8. Run the dashboard (opens at http://localhost:8501; builds data/recon.duckdb first
+#    if it is missing)
 streamlit run app/streamlit_app.py
 ```
 
@@ -471,7 +499,7 @@ sample of real transactions to measure precision and recall honestly.
   to PostgreSQL
 - Streamlit 1.68.0: dashboard
 - groq 1.7.0, python-dotenv 1.2.4: AI exception explainer (Groq API; the key is read from `.env`)
-- pytest 9.2.0: 80 tests with small hand-made examples for every matching module, and a fake
+- pytest 9.2.0: 84 tests with small hand-made examples for every matching module, and a fake
   model for the explainer
 
 ## Project structure
@@ -480,12 +508,14 @@ sample of real transactions to measure precision and recall honestly.
 data/raw/              synthetic POS and settlement files
 data/ground_truth/     answer key, read only by src/evaluation
 data/processed/        evaluation results and the model's answer cache (generated)
+data/ai/               saved AI explanations, loaded by the dashboard's first-start build
 sql/                   table definitions and analysis queries
 src/generate_data.py   synthetic data generator
+src/build_database.py  builds data/recon.duckdb from committed files (no API calls)
 src/ingest/            parsers and data-quality checks
 src/matching/          the four passes, unconfirmed check, anomalies, pipeline
 src/evaluation/        scoring against the answer key
-src/llm/               AI exception explainer: model client, guardrail, sample, evaluation, review export
+src/llm/               AI exception explainer: model client, guardrail, sample, evaluation, exports
 src/config.py          every threshold, tolerance, fee rate and delay window
 tests/                 pytest tests
 app/                   Streamlit dashboard

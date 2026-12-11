@@ -1,12 +1,16 @@
 """
 streamlit_app.py - entry point of the reconciliation dashboard.
 
-Run from the project root, after the pipeline has built data/recon.duckdb:
+Run from the project root:
 
     .venv\\Scripts\\python -m streamlit run app/streamlit_app.py
 
-The dashboard only reads the database (read-only). Every number on every page comes from
-a SQL file in /sql, run by app/queries.py. Nothing here reads the ground truth.
+If data/recon.duckdb is missing (for example on Streamlit Community Cloud, where it is not in
+the repository), the first start builds it from the committed raw files with
+src/build_database.py. That build never calls the model or needs an API key: the AI
+explanations come from a saved file. After that, the pages only read the database
+(read-only). Every number on every page comes from a SQL file in /sql, run by
+app/queries.py. Nothing here reads the ground truth.
 """
 
 import sys
@@ -19,18 +23,28 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src import config  # noqa: E402  (needs the path above)
+from src import build_database, config  # noqa: E402  (needs the path above)
 
 st.set_page_config(layout="wide")
 
-if not config.DB_PATH.exists():
-    st.error(
-        "Build it first from the project root:\n\n"
-        "`python src/generate_data.py`, then `python -m src.ingest.run_ingest`, "
-        "then `python -m src.matching.pipeline`.",
-        title="data/recon.duckdb was not found",
-    )
-    st.stop()
+
+@st.cache_resource(
+    show_spinner="First start: building the database from the raw files. This runs only once.",
+    show_time=True,
+)
+def ensure_database():
+    """Build data/recon.duckdb if it is missing, and return its path.
+
+    st.cache_resource runs this once per server, not once per visitor: on Streamlit Community
+    Cloud only the first visit waits, and a visit that arrives during the build waits for
+    that same build instead of starting another one.
+    """
+    if not config.DB_PATH.exists():
+        build_database.main()
+    return config.DB_PATH
+
+
+ensure_database()
 
 page = st.navigation(
     [

@@ -20,6 +20,9 @@ SQL_DIR = ROOT / "sql"
 DB_PATH = ROOT / "data" / "recon.duckdb"
 GROUND_TRUTH_DIR = ROOT / "data" / "ground_truth"   # read ONLY by src/evaluation
 PROCESSED_DIR = ROOT / "data" / "processed"
+# The ai_explanations table saved as a committed file, so the dashboard can rebuild its
+# database (src/build_database.py) without calling the model or needing an API key.
+AI_EXPLANATIONS_CSV = ROOT / "data" / "ai" / "ai_explanations.csv"
 
 # ---------------------------------------------------------------------------
 # Channels

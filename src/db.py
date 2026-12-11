@@ -22,10 +22,15 @@ def read_sql(file_name):
     return (config.SQL_DIR / file_name).read_text(encoding="utf-8")
 
 
-def fresh_database(db_path):
-    """Delete the old database (and its write-ahead log) and open a new, empty one."""
+def delete_database(db_path):
+    """Delete the database file and its write-ahead log, if they exist."""
     for old_file in [db_path, Path(str(db_path) + ".wal")]:
         old_file.unlink(missing_ok=True)
+
+
+def fresh_database(db_path):
+    """Delete the old database and open a new, empty one."""
+    delete_database(db_path)
     return duckdb.connect(str(db_path))
 
 
@@ -54,6 +59,21 @@ def load_table(con, table_name, df):
     con.register("incoming", df)
     con.execute(f"INSERT INTO {table_name} SELECT * FROM incoming")
     con.unregister("incoming")
+
+
+def save_table_csv(con, table_name, path):
+    """Write a whole table to a CSV file with a header row. NULL is written as an empty field."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con.execute(f"COPY {table_name} TO '{Path(path).as_posix()}' (HEADER)")
+
+
+def load_table_csv(con, table_name, path):
+    """Insert a CSV file written by save_table_csv into an existing table with the same columns.
+
+    DuckDB converts each value to the table's column type, so booleans, whole numbers,
+    decimals and NULLs come back exactly as they were saved.
+    """
+    con.execute(f"COPY {table_name} FROM '{Path(path).as_posix()}' (HEADER)")
 
 
 def save_raw_copy(con, table_name, df):
