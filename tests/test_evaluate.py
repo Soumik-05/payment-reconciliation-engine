@@ -45,3 +45,17 @@ def test_unconfirmed_check_sorts_flagged_orders_by_what_they_really_are():
     assert result["truly_missing"] == 1
     assert result["true_row_in_candidates"] == 1
     assert result["paid_through_other_row"] == 1
+
+
+def test_summary_shares_splits_platform_payouts_from_other_channels():
+    by_channel = pd.DataFrame({
+        "channel": ["payout_swiggy", "payout_zomato", "settlement_gateway"],
+        "true_links": [10, 10, 20],
+        "correct_links": [4, 6, 18],
+        "missed_links": [6, 4, 2],              # 10 of the 12 missed links are platform orders
+    })
+    unconfirmed = pd.DataFrame({"unconfirmed_orders": [4], "true_row_in_candidates": [3]})
+    result = evaluate.summary_shares(by_channel, unconfirmed).set_index("measure")["share"]
+    assert result["missed links in platform payouts"] == pytest.approx(10 / 12)
+    assert result["recall without platform payouts"] == pytest.approx(18 / 20)
+    assert result["unconfirmed with true row offered"] == pytest.approx(3 / 4)

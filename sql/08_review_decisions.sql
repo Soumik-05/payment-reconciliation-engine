@@ -11,6 +11,7 @@
 --
 -- One result, five breakdowns (see the "breakdown" column):
 --   total, by tier, by tier and channel, by month, by month and tier.
+-- pct_of_all_decisions is each row's share of all decisions (100.0 on the total row).
 -- decisions_per_week uses the length of the sales period; it is left empty for month rows.
 
 WITH RECURSIVE
@@ -82,6 +83,7 @@ SELECT
     channels                                AS channel,
     month,
     COUNT(*)                                AS decisions,
+    ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM decisions), 1) AS pct_of_all_decisions,
     SUM(payments)                           AS payments,
     ROUND(SUM(amount), 2)                   AS amount_rs,
     CASE WHEN GROUPING(month) = 1

@@ -20,6 +20,8 @@ import pandas as pd
 from src import config, db
 
 PER_TRANSACTION_FILES = ["settlement_gateway.csv", "settlement_wallet.csv", "bank_statement.csv"]
+# Delivery platforms pay one row per store-week, so their orders are matched per batch.
+PLATFORM_PAYOUTS = ["payout_swiggy", "payout_zomato"]
 
 # Which reason code the matcher should give each injected issue (order-level only).
 EXPECTED_REASON = {
@@ -143,6 +145,29 @@ def unconfirmed_check(labels, review_queue):
     }])
 
 
+def summary_shares(by_channel, unconfirmed):
+    """Three shares worked out from the tables above, each with its part and whole.
+
+    missed links in platform payouts   how many missed links are Swiggy/Zomato orders
+    recall without platform payouts    recall over every other channel
+    unconfirmed with true row offered  unconfirmed orders whose real payment was a candidate
+    """
+    platform = by_channel[by_channel["channel"].isin(PLATFORM_PAYOUTS)]
+    others = by_channel[~by_channel["channel"].isin(PLATFORM_PAYOUTS)]
+    flagged = unconfirmed.iloc[0]
+    rows = [
+        ("missed links in platform payouts",
+         platform["missed_links"].sum(), by_channel["missed_links"].sum()),
+        ("recall without platform payouts",
+         others["correct_links"].sum(), others["true_links"].sum()),
+        ("unconfirmed with true row offered",
+         flagged["true_row_in_candidates"], flagged["unconfirmed_orders"]),
+    ]
+    table = pd.DataFrame(rows, columns=["measure", "part", "whole"])
+    table["share"] = table["part"] / table["whole"]
+    return table
+
+
 def review_order_ids(review_queue):
     order_ids = set()
     for text in review_queue["candidate_order_ids"]:
@@ -178,16 +203,18 @@ def main():
     detection = pd.concat([order_detection(labels, found), cash_detection(cash_shortages, found)],
                           ignore_index=True)
     unconfirmed = unconfirmed_check(labels, review_queue)
+    summary = summary_shares(by_channel, unconfirmed)
 
     print_table("Overall link quality", overall)
     print_table("By injected issue type", by_issue)
     print_table("By settlement channel", by_channel)
     print_table("Issue detection (did we give the right reason code?)", detection)
     print_table("Orders flagged unconfirmed: what they really are", unconfirmed)
+    print_table("Summary shares (share = part / whole)", summary)
 
     config.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     outputs = {"overall": overall, "by_issue": by_issue, "by_channel": by_channel,
-               "detection": detection, "unconfirmed": unconfirmed}
+               "detection": detection, "unconfirmed": unconfirmed, "summary": summary}
     for name, table in outputs.items():
         table.to_csv(config.PROCESSED_DIR / f"evaluation_{name}.csv", index=False)
     print(f"\nSaved to {config.PROCESSED_DIR.relative_to(config.ROOT)}/evaluation_*.csv")
