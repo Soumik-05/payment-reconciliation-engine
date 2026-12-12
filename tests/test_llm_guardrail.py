@@ -1,7 +1,8 @@
 """Tests for the guardrail (src/llm/guardrail.py): no number or ID that is not in the evidence,
-and no true/false claim that contradicts it."""
+no true/false claim that contradicts it, and (prompt v2) the wording rules."""
 
-from src.llm.guardrail import contradicted_claims, ids_and_numbers, unknown_ids_and_numbers
+from src.llm.guardrail import (contradicted_claims, ids_and_numbers, overconfident_phrases,
+                               unknown_ids_and_numbers, wrong_channel_words)
 
 EVIDENCE = ('{"settlement_id": "GW000000189", "store_id": "STORE09", "paid_on": "2026-01-02", '
             '"paid_rs": "1551.60", "order_id": "ORD0000406", "gap_rs": "-7.82", "days_to_settle": 1}')
@@ -44,3 +45,47 @@ def test_each_contradicted_claim_is_listed():
     claims = {"reference_matches": True, "store_matches": True, "amount_matches": True}
     assert contradicted_claims(claims, truth) == ["reference_matches=true (evidence: false)",
                                                   "amount_matches=true (evidence: false)"]
+
+
+# --- Prompt v2 wording rules ----------------------------------------------------------------
+
+def test_v2_rejects_confirmed_in_any_case():
+    assert overconfident_phrases("The payment should be confirmed as correct.") == ["confirmed"]
+    assert overconfident_phrases("Confirmed: it matches.") == ["confirmed"]
+
+
+def test_v2_rejects_is_linked_to():
+    assert overconfident_phrases("Payment S1 is linked to order ORD0000001.") == ["is linked to"]
+    assert overconfident_phrases("Payment S1 is  linked\nto ORD0000001.") == ["is linked to"]
+
+
+def test_v2_rejects_correct_match():
+    assert overconfident_phrases("This is the Correct Match for the order.") == ["correct match"]
+
+
+def test_v2_lists_each_phrase_once():
+    text = "It is confirmed and is linked to the order, the correct match; confirmed again."
+    assert overconfident_phrases(text) == ["confirmed", "correct match", "is linked to"]
+
+
+def test_v2_allows_saying_what_to_check():
+    # "confirming" and "unconfirmed" are other words: only "confirmed" itself is rejected.
+    text = ("The store cannot be verified from the narration; check it before confirming. "
+            "The payment is in the unconfirmed queue.")
+    assert overconfident_phrases(text) == []
+
+
+def test_v2_rejects_bank_narration_for_wallet_and_gateway_payments():
+    text = "The bank narration shows the store but no reference."
+    assert wrong_channel_words(text, {"wallet"}) == ["bank narration (channel: wallet)"]
+    assert wrong_channel_words(text, {"gateway"}) == ["bank narration (channel: gateway)"]
+
+
+def test_v2_allows_bank_narration_when_a_payment_is_a_bank_payment():
+    text = "The bank narration was truncated, so the store is missing."
+    assert wrong_channel_words(text, {"bank"}) == []
+    assert wrong_channel_words(text, {"bank", "gateway"}) == []      # UPI: bank/gateway decision
+
+
+def test_v2_allows_the_channel_s_own_record():
+    assert wrong_channel_words("The wallet record shows STORE13.", {"wallet"}) == []

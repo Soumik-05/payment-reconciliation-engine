@@ -42,3 +42,34 @@ def test_evidence_is_shown_as_readable_lines():
     assert lines[0] == "Payment GW1: ₹240.00 paid 2026-01-06, gateway, store STORE01; amount_differs"
     assert lines[2] == ("GW1 vs ORD0000001: gap ₹-10.00 (paid less), "
                         "reference matches no, store matches yes")
+
+
+# --- v2 review file ---------------------------------------------------------------------------
+
+def test_reviewed_decision_ids_are_read_from_the_table_in_order():
+    from src.llm.review_rerun import reviewed_decision_ids
+    text = ("# Review\n\n| # | Decision | Evidence |\n|---|---|---|\n"
+            "| 1 | GW000005134 | x |\n| 2 | WLT000005877 | y |\nNot a row | 3 | S1 |\n")
+    assert reviewed_decision_ids(text) == ["GW000005134", "WLT000005877"]
+
+
+def test_v2_review_file_shows_v1_next_to_v2_with_blank_marks():
+    from src.llm.review_export_v2 import review_markdown_v2
+    v1 = ROWS.assign(model_explanation="v1 text: it is confirmed.")
+    v2 = ROWS.assign(model_explanation="v2 text: check the store first.", rejected_items=None)
+    text = review_markdown_v2(["GW1"], v1, v2)
+    assert "Prompt version: v2." in text
+    header = next(line for line in text.splitlines() if line.startswith("| # |"))
+    assert "| v1 explanation | v2 explanation |" in header
+    row = next(line for line in text.splitlines() if line.startswith("| 1 |"))
+    assert "| v1 text: it is confirmed. | v2 text: check the store first. |" in row
+    assert row.endswith("|  |  |")                                    # marks left blank
+    assert row.count(" | ") == header.count(" | ")
+
+
+def test_v2_review_file_shows_what_the_guardrail_rejected():
+    from src.llm.review_export_v2 import review_markdown_v2
+    v2 = ROWS.assign(guardrail_result="overconfident_wording", rejected_items="confirmed")
+    row = next(line for line in review_markdown_v2(["GW1"], ROWS, v2).splitlines()
+               if line.startswith("| 1 |"))
+    assert "| overconfident_wording: confirmed<br>(reference no, store yes, amount no) |" in row

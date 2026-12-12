@@ -243,3 +243,109 @@ def test_reply_without_claims_is_invalid():
                 "attempts": 1, "seconds": 0.1, "from_cache": False}
     row = explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), no_claims_model).iloc[0]
     assert row["guardrail_result"] == "invalid_reply"
+
+
+# --- Prompt versions ---------------------------------------------------------------------------
+
+def test_v1_prompt_text_never_changes():
+    # v1's cached answers and every v1 result depend on this exact text. Change v2 instead.
+    import hashlib
+    fingerprint = hashlib.sha256(explainer.SYSTEM_PROMPT_V1.encode("utf-8")).hexdigest()[:16]
+    assert fingerprint == "e2a01bff7da1337c"
+
+
+def test_v2_prompt_holds_the_new_instructions():
+    prompt = explainer.SYSTEM_PROMPT_V2
+    assert '"bank narration" only for a bank payment' in prompt
+    assert "paid more than every possible order" in prompt
+    assert 'Never call a match "confirmed", "correct" or "linked"' in prompt
+    assert explainer.PROMPTS == {"v1": explainer.SYSTEM_PROMPT_V1, "v2": explainer.SYSTEM_PROMPT_V2}
+
+
+def test_each_version_sends_its_own_prompt():
+    sent = []
+
+    def recording_model(system_prompt, user_message, answer_format):
+        sent.append(system_prompt)
+        return fake_model("Payment GW1 is short.", "raise_short_payment_claim")(
+            system_prompt, user_message, answer_format)
+
+    explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), recording_model)
+    explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), recording_model, "v2")
+    assert sent == [explainer.SYSTEM_PROMPT_V1, explainer.SYSTEM_PROMPT_V2]
+
+
+# The 5 answers marked "no" in the v1 human review (docs/ai_explanation_review.md, rows 7, 8, 9,
+# 13 and 20), with their real evidence. Every number and ID in them is in the evidence and every
+# claim is true, so v1's guardrail let them through; the v2 wording rules must reject them.
+def review_case(payment, channel, store, paid, paid_on, order, order_store, order_amount,
+                ordered_on, sub_reason):
+    row = case(payment, payment, order, paid, order_amount, sub_reason, store=store,
+               paid_on=paid_on, ordered_at=f"{ordered_on} 12:00")
+    row.update(channel=channel, order_store_id=order_store)
+    return make_cases([row])
+
+
+TRUNCATED_CLAIMS = {"reference_matches": False, "store_matches": False, "amount_matches": True}
+MARKED_NO_IN_V1_REVIEW = [
+    # (review row, cases, v1 explanation, action, claims, v2 guardrail result, rejected items)
+    (7, review_case("S000003087", "bank", None, 1467.79, "2026-02-02", "ORD0018074", "STORE07",
+                    1467.79, "2026-02-02", "narration_truncated"),
+     "The payment S000003087 matches order ORD0018074 in amount and date, but the bank narration "
+     "was truncated so the store name is missing. The evidence shows a perfect amount match, so "
+     "the payment should be confirmed as correct.",
+     "confirm_match", TRUNCATED_CLAIMS, "overconfident_wording", "confirmed"),
+    (8, review_case("S000003410", "bank", None, 216.53, "2026-02-06", "ORD0019944", "STORE25",
+                    216.53, "2026-02-06", "narration_truncated"),
+     "The payment of ₹216.53 on 2026-02-06 matches the order amount and date, but the bank "
+     "narration was truncated so the store name is missing. The evidence shows a perfect amount "
+     "match, so the payment should be confirmed as matching the order.",
+     "confirm_match", TRUNCATED_CLAIMS, "overconfident_wording", "confirmed"),
+    (9, review_case("S000005049", "bank", None, 1176.78, "2026-02-23", "ORD0029686", "STORE10",
+                    1176.78, "2026-02-23", "narration_truncated"),
+     "The payment ₹1176.78 on 2026-02-23 matches the order amount and date, but the bank "
+     "narration was truncated so the store name is missing. The evidence shows a perfect amount "
+     "match, so the payment can be confirmed as matching the order.",
+     "confirm_match", TRUNCATED_CLAIMS, "overconfident_wording", "confirmed"),
+    (13, review_case("S000007824", "bank", None, 1159.14, "2026-03-25", "ORD0046152", "STORE11",
+                     1159.14, "2026-03-25", "narration_truncated"),
+     "The payment ₹1159.14 on 2026-03-25 matches the order ₹1159.14 on the same date, but the bank "
+     "narration was truncated so the store name is missing. The evidence shows a perfect amount "
+     "match, so the payment can be confirmed as the correct order.",
+     "confirm_match", TRUNCATED_CLAIMS, "overconfident_wording", "confirmed"),
+    (20, review_case("WLT000005877", "wallet", "STORE13", 322.45, "2026-05-29", "ORD0081397",
+                     "STORE13", 310.35, "2026-05-28", "amount_differs"),
+     "The payment of ₹322.45 was made to STORE13 on 2026-05-29, but the order amount was ₹310.35, "
+     "so the payment exceeds the order by ₹12.10. The bank narration shows the store but no "
+     "reference, indicating a possible overcharge or wrong POS amount.",
+     "check_overpayment", {"reference_matches": False, "store_matches": True, "amount_matches": False},
+     "wrong_channel_vocabulary", "bank narration (channel: wallet)"),
+]
+
+
+def test_v1_review_rows_marked_no_are_rejected_by_v2_and_shown_as_template():
+    for number, cases, text, action, claims, result, items in MARKED_NO_IN_V1_REVIEW:
+        model = fake_model(text, action, claims)
+        v2 = explainer.explain_decisions(cases, decisions_for(cases), model, "v2").iloc[0]
+        assert (number, v2["guardrail_result"], v2["rejected_items"]) == (number, result, items)
+        assert v2["source"] == "template"                                  # the fallback
+        assert v2["explanation"] == explainer.template_explanation(
+            explainer.build_packets(cases)[0])
+        assert v2["model_explanation"] == text                             # kept for review
+
+
+def test_v1_review_rows_marked_no_still_pass_the_v1_guardrail():
+    # The v1 checks are unchanged: these answers passed then and pass now. Only v2 adds rules.
+    for number, cases, text, action, claims, _, _ in MARKED_NO_IN_V1_REVIEW:
+        v1 = explainer.explain_decisions(cases, decisions_for(cases), fake_model(text, action, claims)).iloc[0]
+        assert (number, v1["guardrail_result"]) == (number, "passed")
+
+
+def test_v2_answer_that_says_what_to_check_is_shown():
+    cases = MARKED_NO_IN_V1_REVIEW[0][1]
+    text = ("Payment S000003087 has the same amount and date as order ORD0018074, but the bank "
+            "narration was truncated, so the store cannot be verified; check it before confirming.")
+    row = explainer.explain_decisions(cases, decisions_for(cases),
+                                      fake_model(text, "confirm_match", TRUNCATED_CLAIMS), "v2").iloc[0]
+    assert row["guardrail_result"] == "passed"
+    assert row["source"] == "model"

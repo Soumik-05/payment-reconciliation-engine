@@ -20,9 +20,12 @@ the yardstick is the matcher's own review reason.
 Run:  python -m src.llm.evaluate_explanations
 """
 
+import json
+
 import pandas as pd
 
 from src import config, db
+from src.llm.guardrail import overconfident_phrases, wrong_channel_words
 
 RULE_REFINEMENT = (
     "The rule was refined after reviewing the model's disagreements: when every payment is "
@@ -131,6 +134,60 @@ def cost_table(explanations):
     ]
     # dtype=object keeps whole numbers whole (563, not 563.0) next to decimals like 2.56.
     return pd.DataFrame(rows, columns=["measure", "value"], dtype=object)
+
+
+def breaks_wording_rules(row):
+    """Does the model's text break a v2 wording rule? Checked on any version's text, so v1's
+    answers can be measured against the rules written after reviewing them."""
+    if pd.isna(row["model_explanation"]):
+        return False
+    channels = {p["channel"] for p in json.loads(row["evidence"])["payments"]}
+    return bool(overconfident_phrases(row["model_explanation"])
+                or wrong_channel_words(row["model_explanation"], channels))
+
+
+def version_measures(rows):
+    """Quality and cost of one prompt version's answers, one row per decision."""
+    answered = rows[rows["model_action"].notna()]
+    result = answered["guardrail_result"]
+    agree = int((answered["model_action"] == answered["rule_action"]).sum())
+    total_tokens = rows["prompt_tokens"] + rows["completion_tokens"]
+
+    def mean(values):
+        return round(float(values.mean()), 1) if values.notna().any() else None
+
+    return {
+        "decisions": len(rows),
+        "valid replies": len(answered),
+        "shown from the model (passed every guardrail check)": int((rows["source"] == "model").sum()),
+        "rejected: number or ID not in evidence": int((result == "unknown_number_or_id").sum()),
+        "rejected: claim contradicts evidence": int((result == "claim_contradicts_evidence").sum()),
+        "rejected: overconfident wording (v2 rule)": int((result == "overconfident_wording").sum()),
+        "rejected: wrong channel vocabulary (v2 rule)": int((result == "wrong_channel_vocabulary").sum()),
+        "rejected: too long": int((result == "too_long").sum()),
+        "model text breaking a v2 wording rule (checked on every version)":
+            int(answered.apply(breaks_wording_rules, axis=1).sum()) if len(answered) else 0,
+        "suggested action agrees with the refined rule": agree,
+        "agreement with the refined rule, % of valid replies": share(agree, len(answered)),
+        "prompt tokens per decision (mean)": mean(rows["prompt_tokens"]),
+        "completion tokens per decision (mean, includes thinking)": mean(rows["completion_tokens"]),
+        "total tokens per decision (mean)": mean(total_tokens),
+        "total tokens": int(total_tokens.sum()),
+        "API requests, including retries": int(rows["api_attempts"].sum()),
+        "seconds waiting for the API": round(float(rows["api_seconds"].sum()), 1),
+    }
+
+
+def version_comparison(by_version):
+    """The same measures for each prompt version, side by side, on the same decisions.
+
+    by_version: e.g. {"v1": rows, "v2": rows}, each one row per decision.
+    """
+    measures = {version: version_measures(rows) for version, rows in by_version.items()}
+    names = list(next(iter(measures.values())))
+    rows = [[name, *[measures[version][name] for version in measures]] for name in names]
+    # dtype=object keeps whole numbers whole (20, not 20.0) next to decimals.
+    return pd.DataFrame(rows, columns=["measure", *measures], dtype=object)
 
 
 def main():

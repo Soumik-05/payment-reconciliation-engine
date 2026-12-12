@@ -97,4 +97,8 @@ LLM_CACHE_DIR = PROCESSED_DIR / "llm_cache"   # one JSON file per answered promp
 LLM_SAMPLE_SIZE = 150                 # decisions the model is asked about (stratified sample);
                                       # about 130K tokens, under the 200K-a-day limit
 LLM_REVIEW_EXPORT_SIZE = 20           # sample explanations exported for a person to mark
-LLM_REVIEW_EXPORT_PATH = ROOT / "docs" / "ai_explanation_review.md"
+LLM_REVIEW_EXPORT_PATH = ROOT / "docs" / "ai_explanation_review.md"      # v1, marked by a person
+# Prompt v2 (src/llm/review_rerun.py): the same reviewed decisions asked again. Kept apart
+# from every v1 result, which stays as it is.
+AI_EXPLANATIONS_V2_CSV = ROOT / "data" / "ai" / "ai_explanations_v2.csv"
+LLM_REVIEW_EXPORT_V2_PATH = ROOT / "docs" / "ai_explanation_review_v2.md"

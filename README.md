@@ -263,8 +263,9 @@ in the wallet (133) and gateway (91) channels.
 Each review decision gets a short plain-English explanation and a suggested next step, so a
 reviewer can see at a glance why a payment is waiting and what to check. The explainer
 (`src/llm/`) only writes text about results the matcher has already computed. It never
-matches, never changes an amount and never calculates: its only output is the
-`ai_explanations` table, and the reviewer makes every decision.
+matches, never changes an amount and never calculates: its only output is text in the
+`ai_explanations` table (and `ai_explanations_v2` for the prompt v2 re-run), and the reviewer
+makes every decision.
 
 **How it works**
 
@@ -331,6 +332,43 @@ kind the automatic checks cannot see:
   fact.
 - **Wrong channel vocabulary** (1 of 20). The explanation of a wallet payment mentions a "bank
   narration". The claims say nothing about the channel, and the text has no wrong number or ID.
+
+**Prompt v2** (`src/llm/review_rerun.py`, [`docs/ai_explanation_review_v2.md`](docs/ai_explanation_review_v2.md))
+
+A second prompt version was written from the human review and run on the same 20 decisions
+only, not on all 1,047. Prompt v1, its answers and every v1 figure above are kept unchanged;
+the v2 answers are stored separately (table `ai_explanations_v2`,
+`data/ai/ai_explanations_v2.csv`, each row labelled `prompt_version = v2`).
+
+- **What changed:** the explanation must say what the reviewer has to check and never call a
+  match "confirmed", "correct" or "linked"; each payment's record is named by its channel, with
+  "bank narration" only for bank payments; `check_overpayment` is described as "paid more than
+  every possible order".
+- **Wording guardrail (v2):** an explanation is rejected, and the template shown instead, if
+  it contains "confirmed", "is linked to" or "correct match" (whole words, so "unconfirmed"
+  passes), or "bank narration" when no payment in the decision is a bank payment. Run
+  afterwards on the 20 v1 answers, it flags exactly the 5 marked "no".
+
+| Same 20 decisions | v1 | v2 |
+|---|---|---|
+| Human review: clear and correct | 15 of 20 | **18 of 20** |
+| Rejected by the guardrail | 0 | 0 |
+| Model text breaking a v2 wording rule | 5 | 0 |
+| Suggested action agrees with the refined rule | 20 of 20 | 20 of 20 |
+| Tokens per decision (mean) | 858.8 | 968.5 |
+
+The v2 human review found two problems:
+
+- **(a) The guardrail blocks only the exact phrase "bank narration".** The explanation of a
+  wallet payment says the store "matches the narration"; without the word "bank" it passed the
+  guardrail, and only the human review caught it.
+- **(b) Safer but vaguer.** v2 no longer calls a match confirmed, but it often drops the
+  numbers: 2 of 20 v2 explanations state an amount, against 17 of 20 in v1, and of the 3
+  decisions with a gap between payment and order, v2 states the gap in 1 (v1: 2). One v2
+  explanation only repeats the example sentence from the prompt.
+
+v2 was written after reading these 20 answers and checked on the same 20, so 18 of 20 is not
+an independent test; a fresh sample is needed for that.
 
 **Limitations**
 
@@ -430,6 +468,8 @@ python -m src.llm.explainer               # asks the model about the sample, wri
 python -m src.llm.export_explanations     # saves the table to that file again (no API calls)
 python -m src.llm.evaluate_explanations   # writes data/processed/llm_evaluation_*.csv
 python -m src.llm.review_export           # writes docs/ai_explanation_review.md (never overwrites it)
+python -m src.llm.review_rerun            # prompt v2 on the same reviewed decisions (v1 untouched)
+python -m src.llm.review_export_v2        # writes docs/ai_explanation_review_v2.md (never overwrites it)
 
 # 7. Run the tests (no API calls: the explainer tests use a fake model)
 python -m pytest
@@ -472,11 +512,17 @@ sample of real transactions to measure precision and recall honestly.
 
 ## Future work
 
-- **Prompt fixes for the two failure patterns.** Tell the model that a truncated narration
-  means the store is unknown, so the explanation must say the store needs checking instead of
-  calling the payment confirmed; and give it the channel's own words, so a wallet or gateway
-  payment is never described with bank terms such as "narration". Then repeat the human
-  review on a fresh sample.
+- **Block "narration" for any non-bank payment.** Widen the wording guardrail from the exact
+  phrase "bank narration" to the word "narration" whenever no payment in the decision is a
+  bank payment, so the wallet explanation that slipped through in the v2 review is rejected.
+- **A v3 prompt that states the amount and the gap.** Require the explanation to state the
+  amount and, when payment and order differ, the gap, copied from the evidence (the number
+  check already verifies every number), so the safer v2 wording keeps the facts a reviewer
+  needs. Review it on a fresh sample, not the 20 decisions v2 was written for.
+- **Explain all 1,047 decisions with the improved prompt.** Today only the evaluation sample
+  gets model text and every other decision shows the template. The free tier's daily token
+  limit means several daily runs (the answer cache lets each run continue where the last one
+  stopped), or one run on a paid tier.
 - **Learning from reviewer feedback.** Every decision a reviewer makes is a label. Collected
   over time, these labels could re-tune the tolerances and delay windows in `src/config.py`,
   validated on held-out labelled data rather than the data they were tuned on, and train a
@@ -488,11 +534,9 @@ sample of real transactions to measure precision and recall honestly.
   affecting any match, approved by a person, and versioned rather than deleted. Matching rules
   in finance must be auditable and reversible: it must always be possible to say which rule
   version produced a match, and to roll a change back.
-- **Model instructions and rule follow-ups.** On the next model run, update the instructions
-  so `check_overpayment` also covers a payment that is more than every possible order (they
-  still describe one order, paid more; they were left unchanged so the cached answers stay
-  valid). Also decide whether a payment that is less than every possible order should become a
-  short-payment check; today it goes to `pick_between_orders`.
+- **Rule follow-up.** Decide whether a payment that is less than every possible order should
+  become a short-payment check; today it goes to `pick_between_orders`. (The instructions for
+  `check_overpayment`, "paid more than every possible order", were updated in prompt v2.)
 
 ## Tech stack
 
@@ -503,7 +547,7 @@ sample of real transactions to measure precision and recall honestly.
   to PostgreSQL
 - Streamlit 1.68.0: dashboard
 - groq 1.7.0, python-dotenv 1.2.4: AI exception explainer (Groq API; the key is read from `.env`)
-- pytest 9.2.0: 84 tests with small hand-made examples for every matching module, and a fake
+- pytest 9.2.0: 102 tests with small hand-made examples for every matching module, and a fake
   model for the explainer
 
 ## Project structure

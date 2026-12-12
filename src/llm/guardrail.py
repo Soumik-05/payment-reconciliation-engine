@@ -15,12 +15,20 @@ The minus sign is ignored, so a gap of "-7.82" in the evidence allows "₹7.82 l
 Words cannot be checked that way (a model once wrote that a reference matched when the
 evidence said there was none). So the model also states true/false claims, such as
 reference_matches, and any claim that differs from the evidence rejects the explanation.
+
+From prompt v2 on, two wording rules found by the human review of v1's answers:
+  - no words that state a decision only the reviewer can make: "confirmed", "is linked to",
+    "correct match" (whole words, any case, so "unconfirmed" and "confirming" pass);
+  - "bank narration" only when the decision has a bank payment: wallet, gateway and platform
+    payments have their own records, not a narration.
 """
 
 import re
 
 ID_PATTERN = re.compile(r"\b[A-Za-z]+\d[A-Za-z0-9]*\b")
 NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+OVERCONFIDENT_PATTERN = re.compile(r"\b(confirmed|is\s+linked\s+to|correct\s+match)\b", re.IGNORECASE)
+BANK_NARRATION_PATTERN = re.compile(r"\bbank\s+narrations?\b", re.IGNORECASE)
 
 
 def ids_and_numbers(text):
@@ -48,3 +56,19 @@ def contradicted_claims(claims, true_claims):
     """
     return [f"{name}={str(claims[name]).lower()} (evidence: {str(value).lower()})"
             for name, value in true_claims.items() if claims[name] != value]
+
+
+def overconfident_phrases(explanation):
+    """Phrases that state a decision only the reviewer can make (v2 rule). Empty list = passes."""
+    found = OVERCONFIDENT_PATTERN.findall(explanation)
+    return sorted({" ".join(phrase.lower().split()) for phrase in found})
+
+
+def wrong_channel_words(explanation, channels):
+    """"bank narration" in a decision with no bank payment (v2 rule). Empty list = passes.
+
+    channels: the channels of the decision's payments, e.g. {"wallet"}.
+    """
+    if "bank" in channels or not BANK_NARRATION_PATTERN.search(explanation):
+        return []
+    return [f"bank narration (channel: {', '.join(sorted(channels))})"]

@@ -24,6 +24,10 @@ The model only writes text. It never changes a match, an amount or the review qu
 only table this module writes is ai_explanations, which is also saved to
 data/ai/ai_explanations.csv (src/llm/export_explanations.py) for the deployed dashboard.
 
+Prompt versions: this run uses prompt v1 (SYSTEM_PROMPT_V1, never edited). Prompt v2
+(SYSTEM_PROMPT_V2) is used only by src/llm/review_rerun.py, which writes its own table,
+ai_explanations_v2, so v1's results are never overwritten.
+
 Run:  python -m src.llm.explainer
 """
 
@@ -34,7 +38,8 @@ import pandas as pd
 
 from src import config, db
 from src.llm import client, export_explanations
-from src.llm.guardrail import contradicted_claims, unknown_ids_and_numbers
+from src.llm.guardrail import (contradicted_claims, overconfident_phrases,
+                               unknown_ids_and_numbers, wrong_channel_words)
 from src.llm.sample import random_order, stratified_sample
 from src.matching.exact import order_reference
 
@@ -72,7 +77,10 @@ ANSWER_FORMAT = {
     },
 }
 
-SYSTEM_PROMPT = f"""You explain payment review cases for a finance team in India.
+# Prompt version 1: wrote the 150-decision evaluation and the answers on the dashboard. It is
+# never edited: its cached answers and every v1 result depend on this exact text
+# (tests/test_llm_explainer.py checks its fingerprint).
+SYSTEM_PROMPT_V1 = f"""You explain payment review cases for a finance team in India.
 Input JSON: payments, possible orders, and pairs (each payment against each order, worked out
 for you: gap_rs is paid minus order; paid is less, more or same; reference_matches;
 store_matches). A null store means the bank narration did not show it.
@@ -84,6 +92,26 @@ Return JSON with:
 - reference_matches, store_matches, amount_matches: true if the evidence shows it for at least one pair, else false. Your explanation must agree with them.
 
 Copy amounts, dates and IDs exactly as written in the input; never calculate, round or convert. Write amounts as ₹ then the number."""
+
+# Prompt version 2, written after a person reviewed 20 v1 answers (docs/ai_explanation_review.md):
+# 4 called a match "confirmed" although the store was unknown, and 1 described a wallet payment
+# with bank words. v2 answers are saved apart from v1's (table ai_explanations_v2), and the
+# guardrail adds wording rules for them (see explain_decision).
+SYSTEM_PROMPT_V2 = f"""You explain payment review cases for a finance team in India. A person makes every decision: say what the evidence shows and what the reviewer must check.
+Input JSON: payments, possible orders, and pairs (each payment against each order, worked out
+for you: gap_rs is paid minus order; paid is less, more or same; reference_matches;
+store_matches). A null store means the bank narration did not show it, so the store cannot be verified.
+Each payment has a channel; name its record by channel: bank = the bank narration; gateway = the gateway record; wallet = the wallet record; swiggy or zomato = the platform record. Write "bank narration" only for a bank payment.
+Payment reasons: {"; ".join(f"{code} = {words}" for code, words in REASON_WORDS.items())}.
+
+Return JSON with:
+- explanation: at most 2 plain sentences, under {config.LLM_MAX_EXPLANATION_CHARS} characters: why a person must decide, what the evidence shows, and what the reviewer must check. Never call a match "confirmed", "correct" or "linked", and do not use those words. Example: "the store cannot be verified from the narration; check it before confirming".
+- suggested_action, one of: confirm_match (one payment, one order, same amount: the reviewer checks what is missing, then decides); pick_between_orders (more than one possible order); raise_short_payment_claim (one order, paid less); check_overpayment (paid more than every possible order, whether one or several: check for an overcharge or a wrong POS amount); check_duplicate (two payments, one order: charged twice?); investigate_missing (no payment seems to belong to the orders).
+- reference_matches, store_matches, amount_matches: true if the evidence shows it for at least one pair, else false. Your explanation must agree with them.
+
+Copy amounts, dates and IDs exactly as written in the input; never calculate, round or convert. Write amounts as ₹ then the number."""
+
+PROMPTS = {"v1": SYSTEM_PROMPT_V1, "v2": SYSTEM_PROMPT_V2}
 
 
 # ---------------------------------------------------------------------------
@@ -235,8 +263,13 @@ def parse_answer(text):
     return {"explanation": explanation.strip(), "action": action, "claims": claims}
 
 
-def explain_decision(packet, reply):
-    """The ai_explanations row for one decision. reply is None if the model was unavailable."""
+def explain_decision(packet, reply, prompt_version="v1"):
+    """The ai_explanations row for one decision. reply is None if the model was unavailable.
+
+    prompt_version: the prompt the reply answered. From v2 on, the guardrail also applies the
+    wording rules (no "confirmed", "is linked to", "correct match"; "bank narration" only for
+    bank payments). v1 answers are checked exactly as they were when v1 ran.
+    """
     evidence = evidence_text(packet)
     row = {
         "decision_id": packet["decision_id"],
@@ -277,11 +310,19 @@ def explain_decision(packet, reply):
                model_claims=json.dumps(answer["claims"]))
     unknown = unknown_ids_and_numbers(explanation, evidence)
     wrong_claims = contradicted_claims(answer["claims"], evidence_claims(packet))
+    wording_rules = prompt_version != "v1"   # v1 had no wording rules; every later version does
+    overconfident = overconfident_phrases(explanation) if wording_rules else []
+    channels = {p["channel"] for p in packet["payments"]}
+    wrong_words = wrong_channel_words(explanation, channels) if wording_rules else []
     if unknown:
         row.update(guardrail_result="unknown_number_or_id", rejected_items=", ".join(unknown))
     elif wrong_claims:
         row.update(guardrail_result="claim_contradicts_evidence",
                    rejected_items=", ".join(wrong_claims))
+    elif overconfident:
+        row.update(guardrail_result="overconfident_wording", rejected_items=", ".join(overconfident))
+    elif wrong_words:
+        row.update(guardrail_result="wrong_channel_vocabulary", rejected_items=", ".join(wrong_words))
     elif len(explanation) > config.LLM_MAX_EXPLANATION_CHARS:
         row["guardrail_result"] = "too_long"
     else:
@@ -290,13 +331,14 @@ def explain_decision(packet, reply):
     return row
 
 
-def explain_decisions(cases, decisions, call_model):
+def explain_decisions(cases, decisions, call_model, prompt_version="v1"):
     """One ai_explanations row per decision, sorted by decision_id.
 
     cases: the rows of sql/10_review_candidates.sql. decisions: one row per decision with
     tier, channels, stratum and in_sample (from sample.stratified_sample). Only decisions in
     the sample are sent to the model, in the sample's fixed random order. call_model:
-    client.call_model, or a fake one in tests.
+    client.call_model, or a fake one in tests. prompt_version: "v1" (the main run) or "v2"
+    (src/llm/review_rerun.py).
     """
     info = decisions.set_index("decision_id")
     packets = {packet["decision_id"]: packet for packet in build_packets(cases)}
@@ -309,12 +351,12 @@ def explain_decisions(cases, decisions, call_model):
         failure = None
         if decision["in_sample"] and model_available:
             try:
-                reply = call_model(SYSTEM_PROMPT, evidence_text(packet), ANSWER_FORMAT)
+                reply = call_model(PROMPTS[prompt_version], evidence_text(packet), ANSWER_FORMAT)
             except client.ModelUnavailable as error:
                 print(f"  Model unavailable ({error}). The remaining decisions get templates.")
                 model_available = False
                 failure = error
-        row = explain_decision(packet, reply)
+        row = explain_decision(packet, reply, prompt_version)
         if not decision["in_sample"]:
             row["guardrail_result"] = "not_in_sample"   # the model was not asked
         if failure is not None:

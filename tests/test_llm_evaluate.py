@@ -99,3 +99,37 @@ def test_agreement_before_and_after_the_rule_refinement():
     changed = measure(quality, "sample decisions whose rule action changed with the refinement")
     assert changed[["part", "whole"]].tolist() == [1, 7]
 
+
+
+# --- v1 vs v2 on the same decisions ----------------------------------------------------------
+
+EVIDENCE_WALLET = '{"payments":[{"id":"WLT1","channel":"wallet"}]}'
+EVIDENCE_BANK = '{"payments":[{"id":"S1","channel":"bank"}]}'
+
+
+def version_rows(answers):
+    """(rule, model action, guardrail result, source, model text, evidence, tokens) per decision."""
+    return pd.DataFrame([{**row(rule, action, result, source), "model_explanation": text,
+                          "evidence": evidence, "prompt_tokens": prompt, "completion_tokens": 100}
+                         for rule, action, result, source, text, evidence, prompt in answers])
+
+
+def test_version_comparison_counts_rejections_agreement_and_tokens_per_version():
+    v1 = version_rows([
+        ("confirm_match", "confirm_match", "passed", "model", "It is confirmed.", EVIDENCE_BANK, 500),
+        ("check_overpayment", "check_overpayment", "passed", "model",
+         "The bank narration shows the store.", EVIDENCE_WALLET, 600),
+    ])
+    v2 = version_rows([
+        ("confirm_match", "confirm_match", "passed", "model", "Check the store first.", EVIDENCE_BANK, 700),
+        ("check_overpayment", "pick_between_orders", "wrong_channel_vocabulary", "template",
+         "The bank narration shows the store.", EVIDENCE_WALLET, 800),
+    ])
+    table = evaluate_explanations.version_comparison({"v1": v1, "v2": v2}).set_index("measure")
+    assert table.loc["rejected: wrong channel vocabulary (v2 rule)"].tolist() == [0, 1]
+    assert table.loc["model text breaking a v2 wording rule (checked on every version)"].tolist() == [2, 1]
+    assert table.loc["suggested action agrees with the refined rule"].tolist() == [2, 1]
+    assert table.loc["agreement with the refined rule, % of valid replies"].tolist() == [100.0, 50.0]
+    assert table.loc["prompt tokens per decision (mean)"].tolist() == [550.0, 750.0]
+    assert table.loc["total tokens"].tolist() == [1300, 1700]
+    assert table.loc["shown from the model (passed every guardrail check)"].tolist() == [2, 1]
