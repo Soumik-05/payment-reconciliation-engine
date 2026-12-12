@@ -259,7 +259,8 @@ def test_v2_prompt_holds_the_new_instructions():
     assert '"bank narration" only for a bank payment' in prompt
     assert "paid more than every possible order" in prompt
     assert 'Never call a match "confirmed", "correct" or "linked"' in prompt
-    assert explainer.PROMPTS == {"v1": explainer.SYSTEM_PROMPT_V1, "v2": explainer.SYSTEM_PROMPT_V2}
+    assert explainer.PROMPTS == {"v1": explainer.SYSTEM_PROMPT_V1, "v2": explainer.SYSTEM_PROMPT_V2,
+                                 "v3": explainer.SYSTEM_PROMPT_V3}
 
 
 def test_each_version_sends_its_own_prompt():
@@ -272,7 +273,8 @@ def test_each_version_sends_its_own_prompt():
 
     explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), recording_model)
     explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), recording_model, "v2")
-    assert sent == [explainer.SYSTEM_PROMPT_V1, explainer.SYSTEM_PROMPT_V2]
+    explainer.explain_decisions(SHORT_PAID, decisions_for(SHORT_PAID), recording_model, "v3")
+    assert sent == [explainer.SYSTEM_PROMPT_V1, explainer.SYSTEM_PROMPT_V2, explainer.SYSTEM_PROMPT_V3]
 
 
 # The 5 answers marked "no" in the v1 human review (docs/ai_explanation_review.md, rows 7, 8, 9,
@@ -349,3 +351,91 @@ def test_v2_answer_that_says_what_to_check_is_shown():
                                       fake_model(text, "confirm_match", TRUNCATED_CLAIMS), "v2").iloc[0]
     assert row["guardrail_result"] == "passed"
     assert row["source"] == "model"
+
+
+# --- Prompt v3 ---------------------------------------------------------------------------------
+
+def test_v2_prompt_text_never_changes():
+    # v2's cached answers and every v2 result depend on this exact text. Change v3 instead.
+    import hashlib
+    fingerprint = hashlib.sha256(explainer.SYSTEM_PROMPT_V2.encode("utf-8")).hexdigest()[:16]
+    assert fingerprint == "051472b5febb0099"
+
+
+def test_v3_keeps_every_v2_instruction():
+    # v3 = v2 plus: every sentence of v2 is still in v3 (two are extended, so without the full stop).
+    for line in explainer.SYSTEM_PROMPT_V2.splitlines():
+        for sentence in line.split(". "):
+            assert sentence.rstrip(".") in explainer.SYSTEM_PROMPT_V3, sentence
+
+
+def test_v3_prompt_holds_the_new_instructions():
+    prompt = explainer.SYSTEM_PROMPT_V3
+    assert "Always state the payment amount (paid_rs) and the order amount (order_rs)" in prompt
+    assert "the gap (gap_rs) with whether it was paid less or more, if there is a gap" in prompt
+    assert 'never use the word "narration" for a gateway, wallet, swiggy or zomato payment' in prompt
+    assert "never copy it or any other sentence from these instructions" in prompt
+
+
+def test_evidence_amounts_are_paid_ordered_and_non_zero_gaps():
+    overpaid = review_case("WLT1", "wallet", "STORE13", 322.45, "2026-05-29", "ORD0000001",
+                           "STORE13", 310.35, "2026-05-28", "amount_differs")
+    assert explainer.evidence_amounts(explainer.build_packets(overpaid)[0]) == {322.45, 310.35, 12.10}
+    exact = review_case("S1", "bank", None, 216.53, "2026-02-06", "ORD0000001", "STORE25",
+                        216.53, "2026-02-06", "narration_truncated")
+    assert explainer.evidence_amounts(explainer.build_packets(exact)[0]) == {216.53}   # gap 0.00 left out
+
+
+# The 2 answers marked "no" in the v2 human review (docs/ai_explanation_review_v2.md, rows 8
+# and 20), word for word, with their real evidence. Both passed every v2 check.
+MARKED_NO_IN_V2_REVIEW = [
+    # (review row, cases, v2 explanation, action, claims, v3 guardrail result, rejected items)
+    (8, review_case("S000003410", "bank", None, 216.53, "2026-02-06", "ORD0019944", "STORE25",
+                    216.53, "2026-02-06", "narration_truncated"),
+     "The store cannot be verified from the narration; check it before confirming.",
+     "confirm_match", TRUNCATED_CLAIMS, "no_evidence_amount", "none of ₹216.53"),
+    (20, review_case("WLT000005877", "wallet", "STORE13", 322.45, "2026-05-29", "ORD0081397",
+                     "STORE13", 310.35, "2026-05-28", "amount_differs"),
+     "The wallet payment shows a higher amount than the order and the store matches the "
+     "narration, but the reference does not. Verify if the extra ₹12.10 is a legitimate "
+     "surcharge or a mis‑recorded amount.",
+     "check_overpayment", {"reference_matches": False, "store_matches": True, "amount_matches": False},
+     "wrong_channel_vocabulary", "narration (channel: wallet)"),
+]
+
+
+def test_v2_review_rows_marked_no_are_rejected_by_v3_and_shown_as_template():
+    for number, cases, text, action, claims, result, items in MARKED_NO_IN_V2_REVIEW:
+        v3 = explainer.explain_decisions(cases, decisions_for(cases),
+                                         fake_model(text, action, claims), "v3").iloc[0]
+        assert (number, v3["guardrail_result"], v3["rejected_items"]) == (number, result, items)
+        assert v3["source"] == "template"                                  # the fallback
+        assert v3["explanation"] == explainer.template_explanation(explainer.build_packets(cases)[0])
+        assert v3["model_explanation"] == text                             # kept for review
+
+
+def test_v2_review_rows_marked_no_still_pass_the_v2_guardrail():
+    # v2's checks are unchanged: these answers passed then and pass now. Only v3 adds rules.
+    for number, cases, text, action, claims, _, _ in MARKED_NO_IN_V2_REVIEW:
+        v2 = explainer.explain_decisions(cases, decisions_for(cases),
+                                         fake_model(text, action, claims), "v2").iloc[0]
+        assert (number, v2["guardrail_result"]) == (number, "passed")
+
+
+def test_v3_keeps_the_v2_wording_rules():
+    # The v1 answers v2 rejected are still rejected by v3, for the same kind of reason.
+    for number, cases, text, action, claims, result, _ in MARKED_NO_IN_V1_REVIEW:
+        v3 = explainer.explain_decisions(cases, decisions_for(cases),
+                                         fake_model(text, action, claims), "v3").iloc[0]
+        assert (number, v3["guardrail_result"], v3["source"]) == (number, result, "template")
+
+
+def test_v3_answer_with_amounts_and_the_channel_s_own_record_is_shown():
+    cases = MARKED_NO_IN_V2_REVIEW[1][1]
+    text = ("Wallet payment WLT000005877 of ₹322.45 is ₹12.10 more than order ORD0081397 of "
+            "₹310.35, and the wallet record shows STORE13 but no reference; check for an "
+            "overcharge or a wrong POS amount before deciding.")
+    row = explainer.explain_decisions(cases, decisions_for(cases),
+                                      fake_model(text, "check_overpayment", MARKED_NO_IN_V2_REVIEW[1][4]),
+                                      "v3").iloc[0]
+    assert (row["guardrail_result"], row["source"]) == ("passed", "model")

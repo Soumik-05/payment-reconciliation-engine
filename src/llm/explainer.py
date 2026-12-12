@@ -24,9 +24,10 @@ The model only writes text. It never changes a match, an amount or the review qu
 only table this module writes is ai_explanations, which is also saved to
 data/ai/ai_explanations.csv (src/llm/export_explanations.py) for the deployed dashboard.
 
-Prompt versions: this run uses prompt v1 (SYSTEM_PROMPT_V1, never edited). Prompt v2
-(SYSTEM_PROMPT_V2) is used only by src/llm/review_rerun.py, which writes its own table,
-ai_explanations_v2, so v1's results are never overwritten.
+Prompt versions: this run uses prompt v1 (SYSTEM_PROMPT_V1, never edited). Prompts v2 and v3
+(SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V3, also never edited once run) are used only by
+src/llm/review_rerun.py, which writes each version to its own table (ai_explanations_v2,
+ai_explanations_v3), so no version's results are ever overwritten by another's.
 
 Run:  python -m src.llm.explainer
 """
@@ -38,8 +39,8 @@ import pandas as pd
 
 from src import config, db
 from src.llm import client, export_explanations
-from src.llm.guardrail import (contradicted_claims, overconfident_phrases,
-                               unknown_ids_and_numbers, wrong_channel_words)
+from src.llm.guardrail import (contradicted_claims, narration_words, overconfident_phrases,
+                               unknown_ids_and_numbers, unstated_amounts, wrong_channel_words)
 from src.llm.sample import random_order, stratified_sample
 from src.matching.exact import order_reference
 
@@ -111,7 +112,27 @@ Return JSON with:
 
 Copy amounts, dates and IDs exactly as written in the input; never calculate, round or convert. Write amounts as ₹ then the number."""
 
-PROMPTS = {"v1": SYSTEM_PROMPT_V1, "v2": SYSTEM_PROMPT_V2}
+# Prompt version 3, written after a person reviewed the same 20 decisions with v2
+# (docs/ai_explanation_review_v2.md): one answer only repeated the prompt's example sentence,
+# one said "narration" for a wallet payment, and most v2 answers left out the amounts. v3 is
+# v2 plus three instructions: state the payment amount, the order amount and the gap; never
+# "narration" for a non-bank payment; never copy example sentences. Saved apart from v1 and v2
+# (table ai_explanations_v3), with two more guardrail rules (see explain_decision).
+SYSTEM_PROMPT_V3 = f"""You explain payment review cases for a finance team in India. A person makes every decision: say what the evidence shows and what the reviewer must check.
+Input JSON: payments, possible orders, and pairs (each payment against each order, worked out
+for you: gap_rs is paid minus order; paid is less, more or same; reference_matches;
+store_matches). A null store means the bank narration did not show it, so the store cannot be verified.
+Each payment has a channel; name its record by channel: bank = the bank narration; gateway = the gateway record; wallet = the wallet record; swiggy or zomato = the platform record. Write "bank narration" only for a bank payment, and never use the word "narration" for a gateway, wallet, swiggy or zomato payment.
+Payment reasons: {"; ".join(f"{code} = {words}" for code, words in REASON_WORDS.items())}.
+
+Return JSON with:
+- explanation: at most 2 plain sentences, under {config.LLM_MAX_EXPLANATION_CHARS} characters: why a person must decide, what the evidence shows, and what the reviewer must check. Always state the payment amount (paid_rs) and the order amount (order_rs) from the evidence, and the gap (gap_rs) with whether it was paid less or more, if there is a gap. Never call a match "confirmed", "correct" or "linked", and do not use those words. Example: "the store cannot be verified from the narration; check it before confirming". The example only shows the style: never copy it or any other sentence from these instructions; write about this decision's own evidence.
+- suggested_action, one of: confirm_match (one payment, one order, same amount: the reviewer checks what is missing, then decides); pick_between_orders (more than one possible order); raise_short_payment_claim (one order, paid less); check_overpayment (paid more than every possible order, whether one or several: check for an overcharge or a wrong POS amount); check_duplicate (two payments, one order: charged twice?); investigate_missing (no payment seems to belong to the orders).
+- reference_matches, store_matches, amount_matches: true if the evidence shows it for at least one pair, else false. Your explanation must agree with them.
+
+Copy amounts, dates and IDs exactly as written in the input; never calculate, round or convert. Write amounts as ₹ then the number."""
+
+PROMPTS = {"v1": SYSTEM_PROMPT_V1, "v2": SYSTEM_PROMPT_V2, "v3": SYSTEM_PROMPT_V3}
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +221,16 @@ def evidence_claims(packet):
     }
 
 
+def evidence_amounts(packet):
+    """Every amount in the evidence, as values: what was paid, what was ordered, and each gap
+    that is not zero, without its minus sign (so "₹12.10 more" or "less" can be checked)."""
+    amounts = {float(p["paid_rs"]) for p in packet["payments"]}
+    amounts |= {float(o["order_rs"]) for o in packet["orders"]}
+    amounts |= {abs(float(pair["gap_rs"])) for pair in packet["pairs"]}
+    amounts.discard(0.0)   # a zero gap ("same") is not an amount to state
+    return amounts
+
+
 # ---------------------------------------------------------------------------
 # 2. The rule and the template (no model involved)
 # ---------------------------------------------------------------------------
@@ -266,9 +297,13 @@ def parse_answer(text):
 def explain_decision(packet, reply, prompt_version="v1"):
     """The ai_explanations row for one decision. reply is None if the model was unavailable.
 
-    prompt_version: the prompt the reply answered. From v2 on, the guardrail also applies the
-    wording rules (no "confirmed", "is linked to", "correct match"; "bank narration" only for
-    bank payments). v1 answers are checked exactly as they were when v1 ran.
+    prompt_version: the prompt the reply answered. Each version keeps the checks of the one
+    before and adds its own, so an older version's answers are checked exactly as they were:
+      v1: numbers and IDs in the evidence, claims agree with it, not too long;
+      v2: also no "confirmed", "is linked to" or "correct match", and "bank narration" only
+          for bank payments;
+      v3: also no "narration" at all for non-bank payments (wider than v2's rule), and at
+          least one amount from the evidence.
     """
     evidence = evidence_text(packet)
     row = {
@@ -310,10 +345,16 @@ def explain_decision(packet, reply, prompt_version="v1"):
                model_claims=json.dumps(answer["claims"]))
     unknown = unknown_ids_and_numbers(explanation, evidence)
     wrong_claims = contradicted_claims(answer["claims"], evidence_claims(packet))
-    wording_rules = prompt_version != "v1"   # v1 had no wording rules; every later version does
-    overconfident = overconfident_phrases(explanation) if wording_rules else []
+    version = int(prompt_version.lstrip("v"))   # "v3" -> 3
     channels = {p["channel"] for p in packet["payments"]}
-    wrong_words = wrong_channel_words(explanation, channels) if wording_rules else []
+    overconfident = overconfident_phrases(explanation) if version >= 2 else []
+    if version >= 3:
+        wrong_words = narration_words(explanation, channels)      # any "narration"
+    elif version == 2:
+        wrong_words = wrong_channel_words(explanation, channels)  # only "bank narration"
+    else:
+        wrong_words = []
+    unstated = unstated_amounts(explanation, evidence_amounts(packet)) if version >= 3 else []
     if unknown:
         row.update(guardrail_result="unknown_number_or_id", rejected_items=", ".join(unknown))
     elif wrong_claims:
@@ -323,6 +364,8 @@ def explain_decision(packet, reply, prompt_version="v1"):
         row.update(guardrail_result="overconfident_wording", rejected_items=", ".join(overconfident))
     elif wrong_words:
         row.update(guardrail_result="wrong_channel_vocabulary", rejected_items=", ".join(wrong_words))
+    elif unstated:
+        row.update(guardrail_result="no_evidence_amount", rejected_items=", ".join(unstated))
     elif len(explanation) > config.LLM_MAX_EXPLANATION_CHARS:
         row["guardrail_result"] = "too_long"
     else:
@@ -337,8 +380,8 @@ def explain_decisions(cases, decisions, call_model, prompt_version="v1"):
     cases: the rows of sql/10_review_candidates.sql. decisions: one row per decision with
     tier, channels, stratum and in_sample (from sample.stratified_sample). Only decisions in
     the sample are sent to the model, in the sample's fixed random order. call_model:
-    client.call_model, or a fake one in tests. prompt_version: "v1" (the main run) or "v2"
-    (src/llm/review_rerun.py).
+    client.call_model, or a fake one in tests. prompt_version: "v1" (the main run), "v2" or
+    "v3" (src/llm/review_rerun.py).
     """
     info = decisions.set_index("decision_id")
     packets = {packet["decision_id"]: packet for packet in build_packets(cases)}

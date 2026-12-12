@@ -29,10 +29,31 @@ def model_text(value):
     return cell(value) if isinstance(value, str) else "(no valid reply)"
 
 
+def comparison_rows(ids, before, after):
+    """The table rows of a version review file, one per decision in the order of ids: the
+    earlier version's model text next to the newer one's, the newer version's action,
+    guardrail result and claims, and empty mark columns. Also used by review_export_v3.py."""
+    before = before.set_index("decision_id")
+    after = after.set_index("decision_id")
+    lines = []
+    for number, decision_id in enumerate(ids, start=1):
+        old, new = before.loc[decision_id], after.loc[decision_id]
+        evidence = "<br>".join(cell(line) for line in evidence_lines(json.loads(new["evidence"])))
+        claims = claims_text(new["model_claims"]) if isinstance(new["model_claims"], str) else "-"
+        result = new["guardrail_result"]
+        if isinstance(new["rejected_items"], str):
+            result = f"{result}: {cell(new['rejected_items'])}"
+        action = new["model_action"] if isinstance(new["model_action"], str) else "-"
+        lines.append(
+            f"| {number} | {decision_id} | {evidence} | {model_text(old['model_explanation'])} "
+            f"| {model_text(new['model_explanation'])} | {action} | {new['rule_action']} "
+            f"| {result}<br>({claims}) |  |  |"
+        )
+    return lines
+
+
 def review_markdown_v2(ids, v1, v2):
     """The v2 review file as Markdown: one row per decision, in the order of ids."""
-    v1 = v1.set_index("decision_id")
-    v2 = v2.set_index("decision_id")
     models = ", ".join(sorted(v2["model"].dropna().unique())) or "(no replies)"
     lines = [
         "# AI explanation review: prompt v2",
@@ -62,20 +83,8 @@ def review_markdown_v2(ids, v1, v2):
         "| # | Decision | Evidence | v1 explanation | v2 explanation | v2 suggested action "
         "| Rule action | v2 guardrail (model's claims) | Clear and correct? (yes/no) | Notes |",
         "|---|---|---|---|---|---|---|---|---|---|",
+        *comparison_rows(ids, v1, v2),
     ]
-    for number, decision_id in enumerate(ids, start=1):
-        old, new = v1.loc[decision_id], v2.loc[decision_id]
-        evidence = "<br>".join(cell(line) for line in evidence_lines(json.loads(new["evidence"])))
-        claims = claims_text(new["model_claims"]) if isinstance(new["model_claims"], str) else "-"
-        result = new["guardrail_result"]
-        if isinstance(new["rejected_items"], str):
-            result = f"{result}: {cell(new['rejected_items'])}"
-        action = new["model_action"] if isinstance(new["model_action"], str) else "-"
-        lines.append(
-            f"| {number} | {decision_id} | {evidence} | {model_text(old['model_explanation'])} "
-            f"| {model_text(new['model_explanation'])} | {action} | {new['rule_action']} "
-            f"| {result}<br>({claims}) |  |  |"
-        )
     return "\n".join(lines) + "\n"
 
 

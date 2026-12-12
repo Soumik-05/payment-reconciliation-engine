@@ -101,10 +101,15 @@ def test_agreement_before_and_after_the_rule_refinement():
 
 
 
-# --- v1 vs v2 on the same decisions ----------------------------------------------------------
+# --- Prompt versions on the same decisions ---------------------------------------------------
 
-EVIDENCE_WALLET = '{"payments":[{"id":"WLT1","channel":"wallet"}]}'
-EVIDENCE_BANK = '{"payments":[{"id":"S1","channel":"bank"}]}'
+# A wallet payment ₹12.10 more than its order, and a bank payment equal to its order.
+EVIDENCE_WALLET = ('{"payments":[{"id":"WLT1","channel":"wallet","paid_rs":"322.45"}],'
+                   '"orders":[{"id":"ORD0000001","order_rs":"310.35"}],'
+                   '"pairs":[{"payment":"WLT1","order":"ORD0000001","gap_rs":"12.10"}]}')
+EVIDENCE_BANK = ('{"payments":[{"id":"S1","channel":"bank","paid_rs":"216.53"}],'
+                 '"orders":[{"id":"ORD0000002","order_rs":"216.53"}],'
+                 '"pairs":[{"payment":"S1","order":"ORD0000002","gap_rs":"0.00"}]}')
 
 
 def version_rows(answers):
@@ -126,10 +131,35 @@ def test_version_comparison_counts_rejections_agreement_and_tokens_per_version()
          "The bank narration shows the store.", EVIDENCE_WALLET, 800),
     ])
     table = evaluate_explanations.version_comparison({"v1": v1, "v2": v2}).set_index("measure")
-    assert table.loc["rejected: wrong channel vocabulary (v2 rule)"].tolist() == [0, 1]
+    assert table.loc["rejected: wrong channel vocabulary (v2 and v3 rule)"].tolist() == [0, 1]
     assert table.loc["model text breaking a v2 wording rule (checked on every version)"].tolist() == [2, 1]
     assert table.loc["suggested action agrees with the refined rule"].tolist() == [2, 1]
     assert table.loc["agreement with the refined rule, % of valid replies"].tolist() == [100.0, 50.0]
     assert table.loc["prompt tokens per decision (mean)"].tolist() == [550.0, 750.0]
     assert table.loc["total tokens"].tolist() == [1300, 1700]
     assert table.loc["shown from the model (passed every guardrail check)"].tolist() == [2, 1]
+
+
+def test_version_comparison_counts_v3_rejections_and_stated_amounts():
+    v2 = version_rows([
+        # The example sentence: no amount, so it breaks a v3 rule (but no v2 rule).
+        ("confirm_match", "confirm_match", "passed", "model",
+         "The store cannot be verified from the narration; check it before confirming.", EVIDENCE_BANK, 700),
+        # States the gap only, and says "narration" for a wallet payment.
+        ("check_overpayment", "check_overpayment", "passed", "model",
+         "The store matches the narration; the extra ₹12.10 needs checking.", EVIDENCE_WALLET, 700),
+    ])
+    v3 = version_rows([
+        ("confirm_match", "confirm_match", "no_evidence_amount", "template",
+         "Check the store before deciding.", EVIDENCE_BANK, 900),
+        ("check_overpayment", "check_overpayment", "passed", "model",
+         "Paid ₹322.45, ₹12.10 more than the order of ₹310.35; check the wallet record.", EVIDENCE_WALLET, 900),
+    ])
+    table = evaluate_explanations.version_comparison({"v2": v2, "v3": v3}).set_index("measure")
+    assert table.loc["rejected: no amount from the evidence (v3 rule)"].tolist() == [0, 1]
+    assert table.loc["model text breaking a v2 wording rule (checked on every version)"].tolist() == [0, 0]
+    assert table.loc["model text breaking a v3 rule (checked on every version)"].tolist() == [2, 1]
+    assert table.loc["model text stating an amount from the evidence"].tolist() == [1, 1]
+    assert table.loc["model text stating payment amount, order amount and gap (if any)"].tolist() == [0, 1]
+    assert table.loc["decisions with a gap between payment and order"].tolist() == [1, 1]
+    assert table.loc["of those, model text stating the gap"].tolist() == [1, 1]

@@ -1,8 +1,9 @@
 """Tests for the guardrail (src/llm/guardrail.py): no number or ID that is not in the evidence,
-no true/false claim that contradicts it, and (prompt v2) the wording rules."""
+no true/false claim that contradicts it, and the wording rules of prompts v2 and v3."""
 
-from src.llm.guardrail import (contradicted_claims, ids_and_numbers, overconfident_phrases,
-                               unknown_ids_and_numbers, wrong_channel_words)
+from src.llm.guardrail import (amounts_in_text, contradicted_claims, ids_and_numbers,
+                               narration_words, overconfident_phrases, unknown_ids_and_numbers,
+                               unstated_amounts, wrong_channel_words)
 
 EVIDENCE = ('{"settlement_id": "GW000000189", "store_id": "STORE09", "paid_on": "2026-01-02", '
             '"paid_rs": "1551.60", "order_id": "ORD0000406", "gap_rs": "-7.82", "days_to_settle": 1}')
@@ -89,3 +90,49 @@ def test_v2_allows_bank_narration_when_a_payment_is_a_bank_payment():
 
 def test_v2_allows_the_channel_s_own_record():
     assert wrong_channel_words("The wallet record shows STORE13.", {"wallet"}) == []
+
+
+# --- Prompt v3 rules ----------------------------------------------------------------------------
+
+def test_v3_rejects_narration_on_its_own_for_non_bank_payments():
+    # Row 20 of the v2 review: a wallet payment's store "matches the narration".
+    text = "The store matches the narration, but the reference does not."
+    assert narration_words(text, {"wallet"}) == ["narration (channel: wallet)"]
+    assert narration_words("The Narrations differ.", {"swiggy"}) == ["narration (channel: swiggy)"]
+    assert narration_words("The bank narration shows STORE13.", {"gateway"}) == ["narration (channel: gateway)"]
+
+
+def test_v3_allows_narration_when_a_payment_is_a_bank_payment():
+    text = "The bank narration was truncated, so the store cannot be verified."
+    assert narration_words(text, {"bank"}) == []
+    assert narration_words(text, {"bank", "gateway"}) == []      # UPI: bank/gateway decision
+
+
+def test_v3_narration_rule_matches_the_whole_word_only():
+    assert narration_words("A narrative of the wallet record.", {"wallet"}) == []
+
+
+def test_v2_channel_rule_is_unchanged():
+    # v2 answers are checked as they were: only "bank narration" was ruled out in v2.
+    assert wrong_channel_words("The store matches the narration.", {"wallet"}) == []
+
+
+def test_amounts_in_text_skips_ids_and_dates():
+    text = "Payment S000003410 of ₹1,467.79 on 2026-02-06 for order ORD0019944."
+    assert amounts_in_text(text) == {1467.79}
+
+
+def test_v3_passes_an_explanation_stating_an_evidence_amount():
+    assert unstated_amounts("Paid ₹1,467.79, the same as the order.", {1467.79}) == []
+    assert unstated_amounts("Paid ₹12.1 more than the order.", {322.45, 310.35, 12.10}) == []
+
+
+def test_v3_rejects_an_explanation_with_no_evidence_amount():
+    # Row 8 of the v2 review: the prompt's example sentence, with no fact from the evidence.
+    text = "The store cannot be verified from the narration; check it before confirming."
+    assert unstated_amounts(text, {216.53}) == ["none of ₹216.53"]
+
+
+def test_v3_a_date_is_not_an_amount():
+    # A gap of ₹5.00 must not count as stated just because a date ends in 05.
+    assert unstated_amounts("Paid on 2026-01-05.", {5.0, 310.35}) == ["none of ₹5.00, ₹310.35"]

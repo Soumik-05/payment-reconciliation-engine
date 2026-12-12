@@ -73,3 +73,47 @@ def test_v2_review_file_shows_what_the_guardrail_rejected():
     row = next(line for line in review_markdown_v2(["GW1"], ROWS, v2).splitlines()
                if line.startswith("| 1 |"))
     assert "| overconfident_wording: confirmed<br>(reference no, store yes, amount no) |" in row
+
+
+# --- v3 re-run and review file -------------------------------------------------------------------
+
+def test_each_re_run_writes_only_its_own_table_and_file():
+    from src import config
+    from src.llm.review_rerun import RERUNS
+    assert RERUNS["v2"]["table"] == "ai_explanations_v2"
+    assert RERUNS["v3"]["table"] == "ai_explanations_v3"
+    assert RERUNS["v3"]["sql"] == "16_create_ai_explanations_v3.sql"
+    assert RERUNS["v3"]["csv"] == config.AI_EXPLANATIONS_V3_CSV
+    assert RERUNS["v3"]["compare_with"] == ["v1", "v2"]          # compared with, never written
+    assert "ai_explanations" not in [run["table"] for run in RERUNS.values()]   # v1 is never re-run
+
+
+def test_decision_table_shows_every_version_and_the_newest_tokens():
+    from src.llm.review_rerun import decision_table
+    v2 = ROWS.assign(model_action="check_overpayment", prompt_tokens=800, completion_tokens=150,
+                     rejected_items=None, from_cache=False)
+    v3 = v2.assign(guardrail_result="no_evidence_amount", rejected_items="none of ₹240.00",
+                   prompt_tokens=900, completion_tokens=100)
+    table = decision_table({"v1": ROWS, "v2": v2, "v3": v3})
+    row = table.iloc[0]
+    assert (row["action_v1"], row["action_v2"], row["action_v3"]) == (
+        "raise_short_payment_claim", "check_overpayment", "check_overpayment")
+    assert row["guardrail_v3"] == "no_evidence_amount"
+    assert row["rejected_items_v3"] == "none of ₹240.00"
+    assert row["total_tokens_v3"] == 1000
+    assert "total_tokens_v2" not in table.columns                 # only the newest version's tokens
+
+
+def test_v3_review_file_shows_v2_next_to_v3_with_blank_marks():
+    from src.llm.review_export_v3 import review_markdown_v3
+    v2 = ROWS.assign(model_explanation="v2 text: check the store first.", rejected_items=None)
+    v3 = ROWS.assign(model_explanation="v3 text: paid ₹240.00, ₹10.00 less than ₹250.00.",
+                     rejected_items=None)
+    text = review_markdown_v3(["GW1"], v2, v3)
+    assert "Prompt version: v3." in text
+    header = next(line for line in text.splitlines() if line.startswith("| # |"))
+    assert "| v2 explanation | v3 explanation | v3 suggested action |" in header
+    row = next(line for line in text.splitlines() if line.startswith("| 1 |"))
+    assert "| v2 text: check the store first. | v3 text: paid ₹240.00, ₹10.00 less than ₹250.00. |" in row
+    assert row.endswith("|  |  |")                                    # marks left blank
+    assert row.count(" | ") == header.count(" | ")

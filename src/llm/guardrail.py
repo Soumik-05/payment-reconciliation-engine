@@ -21,14 +21,22 @@ From prompt v2 on, two wording rules found by the human review of v1's answers:
     "correct match" (whole words, any case, so "unconfirmed" and "confirming" pass);
   - "bank narration" only when the decision has a bank payment: wallet, gateway and platform
     payments have their own records, not a narration.
+
+From prompt v3 on, two more rules found by the human review of v2's answers:
+  - the word "narration" on its own is also rejected when no payment is a bank payment
+    (a v2 answer said a wallet payment's store "matches the narration" and passed);
+  - the explanation must state at least one amount from the evidence (what was paid, what
+    was ordered, or the gap), so it cannot be a generic sentence with no facts in it.
 """
 
 import re
 
 ID_PATTERN = re.compile(r"\b[A-Za-z]+\d[A-Za-z0-9]*\b")
 NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+DATE_PATTERN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 OVERCONFIDENT_PATTERN = re.compile(r"\b(confirmed|is\s+linked\s+to|correct\s+match)\b", re.IGNORECASE)
 BANK_NARRATION_PATTERN = re.compile(r"\bbank\s+narrations?\b", re.IGNORECASE)
+NARRATION_PATTERN = re.compile(r"\bnarrations?\b", re.IGNORECASE)
 
 
 def ids_and_numbers(text):
@@ -72,3 +80,29 @@ def wrong_channel_words(explanation, channels):
     if "bank" in channels or not BANK_NARRATION_PATTERN.search(explanation):
         return []
     return [f"bank narration (channel: {', '.join(sorted(channels))})"]
+
+
+def narration_words(explanation, channels):
+    """The word "narration", with or without "bank", in a decision with no bank payment
+    (v3 rule, wider than v2's). Empty list = passes."""
+    if "bank" in channels or not NARRATION_PATTERN.search(explanation):
+        return []
+    return [f"narration (channel: {', '.join(sorted(channels))})"]
+
+
+def amounts_in_text(text):
+    """The number values in a text that could be amounts: digits inside IDs and dates are not
+    counted, so "2026-01-05" is not read as the amounts 2026, 1 and 5."""
+    _, numbers = ids_and_numbers(DATE_PATTERN.sub(" ", text))
+    return numbers
+
+
+def unstated_amounts(explanation, amounts):
+    """The evidence's amounts, if the explanation states none of them (v3 rule).
+    Empty list = passes.
+
+    amounts: the amount values in the evidence (explainer.evidence_amounts).
+    """
+    if amounts_in_text(explanation) & amounts:
+        return []
+    return ["none of " + ", ".join(f"₹{amount:.2f}" for amount in sorted(amounts))]

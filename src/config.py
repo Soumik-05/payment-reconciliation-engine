@@ -101,4 +101,7 @@ LLM_REVIEW_EXPORT_PATH = ROOT / "docs" / "ai_explanation_review.md"      # v1, m
 # Prompt v2 (src/llm/review_rerun.py): the same reviewed decisions asked again. Kept apart
 # from every v1 result, which stays as it is.
 AI_EXPLANATIONS_V2_CSV = ROOT / "data" / "ai" / "ai_explanations_v2.csv"
-LLM_REVIEW_EXPORT_V2_PATH = ROOT / "docs" / "ai_explanation_review_v2.md"
+LLM_REVIEW_EXPORT_V2_PATH = ROOT / "docs" / "ai_explanation_review_v2.md"      # v2, marked by a person
+# Prompt v3: the same decisions again, kept apart from every v1 and v2 result.
+AI_EXPLANATIONS_V3_CSV = ROOT / "data" / "ai" / "ai_explanations_v3.csv"
+LLM_REVIEW_EXPORT_V3_PATH = ROOT / "docs" / "ai_explanation_review_v3.md"

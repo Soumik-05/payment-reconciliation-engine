@@ -25,7 +25,9 @@ import json
 import pandas as pd
 
 from src import config, db
-from src.llm.guardrail import overconfident_phrases, wrong_channel_words
+from src.llm.explainer import evidence_amounts
+from src.llm.guardrail import (amounts_in_text, narration_words, overconfident_phrases,
+                               unstated_amounts, wrong_channel_words)
 
 RULE_REFINEMENT = (
     "The rule was refined after reviewing the model's disagreements: when every payment is "
@@ -146,12 +148,50 @@ def breaks_wording_rules(row):
                 or wrong_channel_words(row["model_explanation"], channels))
 
 
+def breaks_v3_rules(row):
+    """Does the model's text break a v3 rule (v2's wording rules, the word "narration" for a
+    non-bank payment, or no amount from the evidence)? Checked on any version's text."""
+    if pd.isna(row["model_explanation"]):
+        return False
+    text = row["model_explanation"]
+    packet = json.loads(row["evidence"])
+    channels = {p["channel"] for p in packet["payments"]}
+    return bool(overconfident_phrases(text) or narration_words(text, channels)
+                or unstated_amounts(text, evidence_amounts(packet)))
+
+
+def stated_amounts(row):
+    """Which of the evidence's amounts the model's text states, as true/false values:
+    any: at least one amount (paid, ordered, or a gap);
+    all: the payment amount, the order amount, and the gap if there is one (what v3 asks);
+    has_gap: the evidence has a gap that is not zero; gap: the text states one of the gaps."""
+    packet = json.loads(row["evidence"])
+    numbers = amounts_in_text(row["model_explanation"])
+    paid = {float(p["paid_rs"]) for p in packet["payments"]}
+    ordered = {float(o["order_rs"]) for o in packet["orders"]}
+    gaps = {abs(float(pair["gap_rs"])) for pair in packet["pairs"]} - {0.0}
+    states_gap = bool(numbers & gaps)
+    return pd.Series({
+        "any": bool(numbers & evidence_amounts(packet)),
+        "all": bool(numbers & paid) and bool(numbers & ordered) and (states_gap or not gaps),
+        "has_gap": bool(gaps),
+        "gap": states_gap,
+    })
+
+
 def version_measures(rows):
     """Quality and cost of one prompt version's answers, one row per decision."""
     answered = rows[rows["model_action"].notna()]
     result = answered["guardrail_result"]
     agree = int((answered["model_action"] == answered["rule_action"]).sum())
     total_tokens = rows["prompt_tokens"] + rows["completion_tokens"]
+    if len(answered):
+        stated = answered.apply(stated_amounts, axis=1)
+        breaks_v2 = int(answered.apply(breaks_wording_rules, axis=1).sum())
+        breaks_v3 = int(answered.apply(breaks_v3_rules, axis=1).sum())
+    else:
+        stated = pd.DataFrame({"any": [], "all": [], "has_gap": [], "gap": []}, dtype=bool)
+        breaks_v2 = breaks_v3 = 0
 
     def mean(values):
         return round(float(values.mean()), 1) if values.notna().any() else None
@@ -163,10 +203,15 @@ def version_measures(rows):
         "rejected: number or ID not in evidence": int((result == "unknown_number_or_id").sum()),
         "rejected: claim contradicts evidence": int((result == "claim_contradicts_evidence").sum()),
         "rejected: overconfident wording (v2 rule)": int((result == "overconfident_wording").sum()),
-        "rejected: wrong channel vocabulary (v2 rule)": int((result == "wrong_channel_vocabulary").sum()),
+        "rejected: wrong channel vocabulary (v2 and v3 rule)": int((result == "wrong_channel_vocabulary").sum()),
+        "rejected: no amount from the evidence (v3 rule)": int((result == "no_evidence_amount").sum()),
         "rejected: too long": int((result == "too_long").sum()),
-        "model text breaking a v2 wording rule (checked on every version)":
-            int(answered.apply(breaks_wording_rules, axis=1).sum()) if len(answered) else 0,
+        "model text breaking a v2 wording rule (checked on every version)": breaks_v2,
+        "model text breaking a v3 rule (checked on every version)": breaks_v3,
+        "model text stating an amount from the evidence": int(stated["any"].sum()),
+        "model text stating payment amount, order amount and gap (if any)": int(stated["all"].sum()),
+        "decisions with a gap between payment and order": int(stated["has_gap"].sum()),
+        "of those, model text stating the gap": int((stated["has_gap"] & stated["gap"]).sum()),
         "suggested action agrees with the refined rule": agree,
         "agreement with the refined rule, % of valid replies": share(agree, len(answered)),
         "prompt tokens per decision (mean)": mean(rows["prompt_tokens"]),

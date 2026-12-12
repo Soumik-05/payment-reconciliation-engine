@@ -264,7 +264,7 @@ Each review decision gets a short plain-English explanation and a suggested next
 reviewer can see at a glance why a payment is waiting and what to check. The explainer
 (`src/llm/`) only writes text about results the matcher has already computed. It never
 matches, never changes an amount and never calculates: its only output is text in the
-`ai_explanations` table (and `ai_explanations_v2` for the prompt v2 re-run), and the reviewer
+`ai_explanations` table (and `ai_explanations_v2`, `ai_explanations_v3` for the prompt re-runs), and the reviewer
 makes every decision.
 
 **How it works**
@@ -370,6 +370,44 @@ The v2 human review found two problems:
 v2 was written after reading these 20 answers and checked on the same 20, so 18 of 20 is not
 an independent test; a fresh sample is needed for that.
 
+**Prompt v3** (`src/llm/review_rerun.py v3`, [`docs/ai_explanation_review_v3.md`](docs/ai_explanation_review_v3.md))
+
+Prompt v3 is v2 plus three instructions, written from the v2 review and again run on the same
+20 decisions only. The v1 and v2 answers and figures are kept unchanged; the v3 answers are
+stored separately (table `ai_explanations_v3`, `data/ai/ai_explanations_v3.csv`, each row
+labelled `prompt_version = v3`).
+
+- **What v3 adds:** state the payment amount, the order amount and, if they differ, the gap,
+  copied from the evidence; never use the word "narration" for a non-bank payment; never copy
+  example sentences from the instructions.
+- **Guardrail (v3):** on top of v2's checks, an explanation is rejected if it uses the word
+  "narration" on its own when no payment in the decision is a bank payment (fixing finding
+  (a)), or if it states none of the evidence's amounts: what was paid, what was ordered, or a
+  gap that is not zero (digits inside IDs and dates do not count). Run afterwards on the v2
+  answers, these rules flag 19 of 20, including both marked "no".
+
+| Same 20 decisions | v1 | v2 | v3 |
+|---|---|---|---|
+| Human review: clear and correct | 15 of 20 | 18 of 20 | **20 of 20** |
+| Explanations stating an amount from the evidence | 17 | 2 | **20** |
+| Of the 3 decisions with a gap, the gap stated | 2 | 1 | 3 |
+| Rejected by the guardrail | 0 | 0 | 0 |
+| Suggested action agrees with the refined rule | 20 of 20 | 20 of 20 | 20 of 20 |
+| Tokens per decision (mean) | 858.8 | 968.5 | 1,081.8 |
+
+All 20 v3 explanations were marked clear and correct, 6 of them with a note: 2 still reuse
+the example phrase from the instructions (now after the amounts, so the "never copy"
+instruction only partly worked, and no guardrail checks for copying), 3 are slightly vague
+about what to check, and 1 has odd wording ("amount was truncated" for a short wallet
+payment).
+
+**Caveat: these scores are not an independent test.** All three prompts were refined on the
+same 20 decisions: v2 was written from the v1 review, v3 from the v2 review, and each was
+scored on those 20 again. So 15 → 18 → 20 of 20 shows that v3 fixes the problems found in
+these answers, not how well it explains decisions it has never seen. The next step is a
+held-out check: v3, unchanged, on 20 decisions that were not used for tuning, marked the same
+way.
+
 **Limitations**
 
 - **Free-tier token limits.** The free Groq tier allows 200,000 tokens a day per model and
@@ -468,8 +506,10 @@ python -m src.llm.explainer               # asks the model about the sample, wri
 python -m src.llm.export_explanations     # saves the table to that file again (no API calls)
 python -m src.llm.evaluate_explanations   # writes data/processed/llm_evaluation_*.csv
 python -m src.llm.review_export           # writes docs/ai_explanation_review.md (never overwrites it)
-python -m src.llm.review_rerun            # prompt v2 on the same reviewed decisions (v1 untouched)
+python -m src.llm.review_rerun v2         # prompt v2 on the same reviewed decisions (v1 untouched)
 python -m src.llm.review_export_v2        # writes docs/ai_explanation_review_v2.md (never overwrites it)
+python -m src.llm.review_rerun v3         # prompt v3 on the same decisions (v1 and v2 untouched)
+python -m src.llm.review_export_v3        # writes docs/ai_explanation_review_v3.md (never overwrites it)
 
 # 7. Run the tests (no API calls: the explainer tests use a fake model)
 python -m pytest
@@ -512,17 +552,14 @@ sample of real transactions to measure precision and recall honestly.
 
 ## Future work
 
-- **Block "narration" for any non-bank payment.** Widen the wording guardrail from the exact
-  phrase "bank narration" to the word "narration" whenever no payment in the decision is a
-  bank payment, so the wallet explanation that slipped through in the v2 review is rejected.
-- **A v3 prompt that states the amount and the gap.** Require the explanation to state the
-  amount and, when payment and order differ, the gap, copied from the evidence (the number
-  check already verifies every number), so the safer v2 wording keeps the facts a reviewer
-  needs. Review it on a fresh sample, not the 20 decisions v2 was written for.
-- **Explain all 1,047 decisions with the improved prompt.** Today only the evaluation sample
-  gets model text and every other decision shows the template. The free tier's daily token
-  limit means several daily runs (the answer cache lets each run continue where the last one
-  stopped), or one run on a paid tier.
+- **Held-out validation of v3 on 20 unseen decisions.** Draw 20 decisions at random (fixed
+  seed) that none of the prompts was tuned on, explain them with v3 unchanged, and mark them
+  the same way. That score, not the 20 of 20 above, is v3's independent result.
+- **Explain all 1,047 decisions with prompt v3.** Today the dashboard shows v1's answers for
+  the 150-decision sample and the template for every other decision. At 1,081.8 tokens per
+  decision (v3's mean on the 20 reviewed), all 1,047 would not fit in one day's free
+  limit: it takes several daily runs (the answer cache lets each run continue where the last
+  one stopped), or one run on a paid tier.
 - **Learning from reviewer feedback.** Every decision a reviewer makes is a label. Collected
   over time, these labels could re-tune the tolerances and delay windows in `src/config.py`,
   validated on held-out labelled data rather than the data they were tuned on, and train a
@@ -547,7 +584,7 @@ sample of real transactions to measure precision and recall honestly.
   to PostgreSQL
 - Streamlit 1.68.0: dashboard
 - groq 1.7.0, python-dotenv 1.2.4: AI exception explainer (Groq API; the key is read from `.env`)
-- pytest 9.2.0: 102 tests with small hand-made examples for every matching module, and a fake
+- pytest 9.2.0: 122 tests with small hand-made examples for every matching module, and a fake
   model for the explainer
 
 ## Project structure
@@ -556,7 +593,8 @@ sample of real transactions to measure precision and recall honestly.
 data/raw/              synthetic POS and settlement files
 data/ground_truth/     answer key, read only by src/evaluation
 data/processed/        evaluation results and the model's answer cache (generated)
-data/ai/               saved AI explanations, loaded by the dashboard's first-start build
+data/ai/               saved AI explanations (ai_explanations.csv is loaded by the dashboard's
+                       first-start build; the v2 and v3 files are the prompt re-runs)
 sql/                   table definitions and analysis queries
 src/generate_data.py   synthetic data generator
 src/build_database.py  builds data/recon.duckdb from committed files (no API calls)
