@@ -183,8 +183,10 @@ with st.container(border=True):
                 "Suggested action",
                 help="The action the review reason implies (the rule). Advice only: the "
                      "reviewer decides."),
+            # A fixed width: sized to fit the contents, it would fit the first rows shown,
+            # whose flag is almost always empty, and cut "model disagreed" short.
             "action_check": st.column_config.TextColumn(
-                "Model check",
+                "Model check", width=130,
                 help="model disagreed: the model suggested a different action from the rule's. "
                      "The rule's action is shown; read the AI explanation with care."),
             "ai_explanation": st.column_config.TextColumn(
