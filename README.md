@@ -3,6 +3,9 @@
 A reconciliation engine for Indian retail and F&B businesses. It matches point-of-sale (POS)
 sales to the money that actually arrives, finds leakage, and explains every exception.
 
+**Live demo:** https://soumik-recon-engine.streamlit.app (a free Streamlit Community Cloud app,
+so it may take a minute to wake up if nobody has opened it recently).
+
 ## Summary
 
 A restaurant or retail chain in India is paid through many channels at once: UPI and cards
@@ -363,10 +366,11 @@ card names the SQL file behind it.
   ![Channels page](docs/images/channels.png)
 
 - **Review queue:** review workload cards, decisions by tier and channel, and a filterable
-  table of every payment in review with its candidate orders (filter by channel, by reason, or
-  search by payment or order id). Each row also shows the **AI explanation** and **Suggested
-  action** for its decision, and a "Written by" column that says whether the text came from
-  the model or from the template.
+  table of every payment in review with its candidate orders (filter by channel, by reason, by
+  "Written by", or search by payment or order id). Each row also shows the **AI explanation**
+  and **Suggested action** for its decision, and a "Written by" column that says whether the
+  text came from the model or from the template. Rows written by the model are listed first,
+  and the "Written by" filter (model / template) shows only one kind.
 
   ![Review queue page](docs/images/review_queue.png)
 

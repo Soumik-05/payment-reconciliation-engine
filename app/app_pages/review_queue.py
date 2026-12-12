@@ -19,6 +19,10 @@ except duckdb.CatalogException:
     explanations = pd.DataFrame(
         columns=["decision_id", "ai_explanation", "suggested_action", "explanation_source"])
 cases = cases.merge(explanations, on="decision_id", how="left")
+# Rows written by the model first. The key turns each value into True/False ("not model"),
+# and False sorts first; "stable" keeps the SQL file's order inside each group.
+cases = cases.sort_values(
+    "explanation_source", key=lambda source: source != "model", kind="stable", ignore_index=True)
 
 total = decisions[decisions["breakdown"] == "total"].iloc[0]
 by_tier = decisions[decisions["breakdown"] == "by tier"]
@@ -128,6 +132,12 @@ with st.container(border=True):
             format_func=lambda code: code.replace("_", " "),
             key="review_sub_reason",
         )
+        sources = st.pills(
+            "Written by",
+            ["model", "template"],
+            selection_mode="multi",
+            key="review_source",
+        )
         search = st.text_input(
             "Payment or order ID",
             placeholder="e.g. ORD0000281",
@@ -140,6 +150,8 @@ with st.container(border=True):
         shown = shown[shown["channel"].isin(channels)]
     if sub_reasons:
         shown = shown[shown["sub_reason"].isin(sub_reasons)]
+    if sources:
+        shown = shown[shown["explanation_source"].isin(sources)]
     if search:
         text = search.strip()
         shown = shown[
