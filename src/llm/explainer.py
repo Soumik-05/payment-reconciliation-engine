@@ -19,6 +19,9 @@ decision in the sample:
      uses a number or ID that is not in the packet, a claim contradicts the packet, or the
      explanation is too long. A template built from the packet, and the action the review
      reason implies, are shown instead.
+  4. Action guardrail (every prompt version): the suggested action is always the one the
+     review reason implies, even when the model's text is shown. If the model suggested
+     another action, the dashboard marks the row "model disagreed" (sql/13).
 
 The model only writes text. It never changes a match, an amount or the review queue: the
 only table this module writes is ai_explanations, which is also saved to
@@ -39,8 +42,9 @@ import pandas as pd
 
 from src import config, db
 from src.llm import client, export_explanations
-from src.llm.guardrail import (contradicted_claims, narration_words, overconfident_phrases,
-                               unknown_ids_and_numbers, unstated_amounts, wrong_channel_words)
+from src.llm.guardrail import (action_check, contradicted_claims, narration_words,
+                               overconfident_phrases, unknown_ids_and_numbers, unstated_amounts,
+                               wrong_channel_words)
 from src.llm.sample import random_order, stratified_sample
 from src.matching.exact import order_reference
 
@@ -318,7 +322,7 @@ def explain_decision(packet, reply, prompt_version="v1"):
         "model_claims": None,
         # What the reviewer sees: the template, unless the model's answer passes every check.
         "explanation": template_explanation(packet),
-        "suggested_action": rule_action(packet),
+        "suggested_action": rule_action(packet),   # always the rule's (action guardrail)
         "source": "template",
         "guardrail_result": "model_unavailable",
         "rejected_items": None,
@@ -369,8 +373,9 @@ def explain_decision(packet, reply, prompt_version="v1"):
     elif len(explanation) > config.LLM_MAX_EXPLANATION_CHARS:
         row["guardrail_result"] = "too_long"
     else:
-        row.update(explanation=explanation, suggested_action=answer["action"], source="model",
-                   guardrail_result="passed")
+        # The model's text is shown, but not its action: the rule's action always wins
+        # (action guardrail, every version). model_action keeps what the model suggested.
+        row.update(explanation=explanation, source="model", guardrail_result="passed")
     return row
 
 
@@ -426,6 +431,10 @@ def print_summary(explanations, run_seconds):
     print(f"  Shown from the template: {(explanations['source'] == 'template').sum():,}")
     for result, count in explanations["guardrail_result"].value_counts().items():
         print(f"    guardrail result {result}: {count:,}")
+    disagreed = sum(action_check(row.model_action, row.rule_action, row.source) is not None
+                    for row in explanations.itertuples())
+    print(f"  Shown from the model, but its action differs from the rule's: {disagreed:,} "
+          "(the rule's action is shown; the dashboard marks the row)")
     print(f"  API requests this run:   {from_api['api_attempts'].sum():,} "
           f"(answers taken from the cache: {len(from_cache):,})")
     print("Saved to table ai_explanations. Evaluate with: python -m src.llm.evaluate_explanations")

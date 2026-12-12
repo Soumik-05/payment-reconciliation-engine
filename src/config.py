@@ -105,3 +105,9 @@ LLM_REVIEW_EXPORT_V2_PATH = ROOT / "docs" / "ai_explanation_review_v2.md"      #
 # Prompt v3: the same decisions again, kept apart from every v1 and v2 result.
 AI_EXPLANATIONS_V3_CSV = ROOT / "data" / "ai" / "ai_explanations_v3.csv"
 LLM_REVIEW_EXPORT_V3_PATH = ROOT / "docs" / "ai_explanation_review_v3.md"
+# Held-out check of prompt v3 (src/llm/holdout.py): sample decisions that were not used to
+# write any prompt, picked with a different seed. Kept apart from every other result.
+LLM_HOLDOUT_SIZE = 20
+LLM_HOLDOUT_SEED = 7
+AI_EXPLANATIONS_V3_HOLDOUT_CSV = ROOT / "data" / "ai" / "ai_explanations_v3_holdout.csv"
+LLM_REVIEW_EXPORT_V3_HOLDOUT_PATH = ROOT / "docs" / "ai_explanation_review_v3_holdout.md"

@@ -27,6 +27,12 @@ From prompt v3 on, two more rules found by the human review of v2's answers:
     (a v2 answer said a wallet payment's store "matches the narration" and passed);
   - the explanation must state at least one amount from the evidence (what was paid, what
     was ordered, or the gap), so it cannot be a generic sentence with no facts in it.
+
+Action guardrail, for every prompt version (action_check): the checks above test facts, and
+an action is not a fact in the evidence. A held-out v3 answer passed all of them yet called
+two payments and two orders a possible duplicate. So the suggested action shown is always
+the one the review reason implies (the rule's), and a shown answer whose action differs is
+marked "model disagreed": its text stays visible, flagged, for the reviewer to read with care.
 """
 
 import re
@@ -37,6 +43,7 @@ DATE_PATTERN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 OVERCONFIDENT_PATTERN = re.compile(r"\b(confirmed|is\s+linked\s+to|correct\s+match)\b", re.IGNORECASE)
 BANK_NARRATION_PATTERN = re.compile(r"\bbank\s+narrations?\b", re.IGNORECASE)
 NARRATION_PATTERN = re.compile(r"\bnarrations?\b", re.IGNORECASE)
+MODEL_DISAGREED = "model disagreed"
 
 
 def ids_and_numbers(text):
@@ -106,3 +113,14 @@ def unstated_amounts(explanation, amounts):
     if amounts_in_text(explanation) & amounts:
         return []
     return ["none of " + ", ".join(f"₹{amount:.2f}" for amount in sorted(amounts))]
+
+
+def action_check(model_action, rule_action, source):
+    """The action guardrail, the same for every prompt version: "model disagreed" if the
+    model's text is shown (source "model") but the model suggested an action other than the
+    rule's, else None. A rejected answer shows the template, which follows the rule, so there
+    is nothing to flag. The rule's action is the one shown either way; sql/13 applies the
+    same check."""
+    if source == "model" and model_action != rule_action:
+        return MODEL_DISAGREED
+    return None

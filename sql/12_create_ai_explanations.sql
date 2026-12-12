@@ -20,7 +20,8 @@ CREATE TABLE ai_explanations (
     model_action       VARCHAR(30),              -- the model's suggested action
     model_claims       VARCHAR(100),             -- the model's true/false claims, as JSON
     explanation        VARCHAR        NOT NULL,  -- shown to the reviewer
-    suggested_action   VARCHAR(30)    NOT NULL,  -- shown to the reviewer
+    suggested_action   VARCHAR(30)    NOT NULL,  -- the rule's action since the action guardrail (older
+                                                 -- saved rows may hold the model's); sql/13 shows rule_action
     source             VARCHAR(10)    NOT NULL,  -- model, or template when the model's answer was not used
     guardrail_result   VARCHAR(30)    NOT NULL,  -- passed, unknown_number_or_id, claim_contradicts_evidence, too_long, invalid_reply,
                                                  -- model_unavailable, not_in_sample

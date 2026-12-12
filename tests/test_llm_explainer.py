@@ -439,3 +439,77 @@ def test_v3_answer_with_amounts_and_the_channel_s_own_record_is_shown():
                                       fake_model(text, "check_overpayment", MARKED_NO_IN_V2_REVIEW[1][4]),
                                       "v3").iloc[0]
     assert (row["guardrail_result"], row["source"]) == ("passed", "model")
+
+
+# --- Action guardrail (every prompt version) -----------------------------------------------
+
+def held_out_row_9():
+    """Held-out review row 9 (S000005127): two bank payments of ₹493.23, both possible for two
+    orders of ₹493.23 at STORE07, narrations truncated. A pairing case: the rule says
+    pick_between_orders."""
+    rows = []
+    for payment in ("S000005127", "S000005135"):
+        for order in ("ORD0030144", "ORD0030177"):
+            row = case("S000005127", payment, order, 493.23, 493.23, "narration_truncated",
+                       store=None, paid_on="2026-02-24", ordered_at="2026-02-24 12:00")
+            row.update(channel="bank", order_store_id="STORE07", candidate_count=2)
+            rows.append(row)
+    return make_cases(rows)
+
+
+HELD_OUT_ROW_9_TEXT = ("Both payments of ₹493.23 match orders of ₹493.23 with no gap; the store is "
+                       "not shown in the narration, so it cannot be verified. The reviewer must "
+                       "check whether these are duplicate charges for the same order or separate "
+                       "orders.")
+
+
+def test_held_out_row_9_shows_the_rule_action_for_every_prompt_version():
+    # The text passes every fact check (amounts, IDs and claims are right), so it is shown,
+    # but the model's check_duplicate is never the suggested action: the rule's action wins.
+    cases = held_out_row_9()
+    for version in explainer.PROMPTS:
+        model = fake_model(HELD_OUT_ROW_9_TEXT, "check_duplicate", TRUNCATED_CLAIMS)
+        row = explainer.explain_decisions(cases, decisions_for(cases), model, version).iloc[0]
+        assert (version, row["guardrail_result"], row["source"]) == (version, "passed", "model")
+        assert row["explanation"] == HELD_OUT_ROW_9_TEXT            # the text stays visible
+        assert row["model_action"] == "check_duplicate"             # kept, for the flag
+        assert row["rule_action"] == "pick_between_orders"
+        assert row["suggested_action"] == "pick_between_orders"     # the rule's action wins
+
+
+def test_dashboard_query_shows_the_rule_action_and_flags_the_disagreement(tmp_path):
+    # The saved v1 answers were made before the action guardrail, so a saved row can still
+    # hold the model's action in suggested_action. sql/13 (what the dashboard reads) must
+    # show the rule's action anyway and mark the row "model disagreed".
+    from src import db
+    row_9_cases = held_out_row_9()
+    disagreeing = explainer.explain_decisions(
+        row_9_cases, decisions_for(row_9_cases),
+        fake_model(HELD_OUT_ROW_9_TEXT, "check_duplicate", TRUNCATED_CLAIMS))
+    agreeing = explainer.explain_decisions(
+        SHORT_PAID, decisions_for(SHORT_PAID),
+        fake_model("Payment GW1 of ₹240.00 is ₹10.00 less than order ORD0000001.",
+                   "raise_short_payment_claim"))
+    # A different action, but a made-up amount: rejected, so the template is shown.
+    rejected_cases = make_cases([case("GW2", "GW2", "ORD0000002", 240.00, 250.00, "amount_differs")])
+    rejected = explainer.explain_decisions(
+        rejected_cases, decisions_for(rejected_cases),
+        fake_model("Payment GW2 of ₹999.00 is more than the order.", "check_overpayment"))
+    saved = pd.concat([disagreeing.assign(suggested_action="check_duplicate"), agreeing, rejected],
+                      ignore_index=True)
+
+    con = db.connect(tmp_path / "check.duckdb")
+    db.run_sql_file(con, "12_create_ai_explanations.sql")
+    db.load_table(con, "ai_explanations", saved)
+    shown = db.query_sql_file(con, "13_ai_explanations.sql").set_index("decision_id")
+    con.close()
+
+    row_9 = shown.loc["S000005127"]
+    assert row_9["suggested_action"] == "pick_between_orders"
+    assert row_9["action_check"] == "model disagreed"
+    assert (row_9["ai_explanation"], row_9["explanation_source"]) == (HELD_OUT_ROW_9_TEXT, "model")
+    assert shown.loc["GW1", "suggested_action"] == "raise_short_payment_claim"
+    assert pd.isna(shown.loc["GW1", "action_check"])                 # agreed: no flag
+    assert shown.loc["GW2", "explanation_source"] == "template"       # rejected by a fact check
+    assert shown.loc["GW2", "suggested_action"] == "raise_short_payment_claim"
+    assert pd.isna(shown.loc["GW2", "action_check"])                 # template follows the rule

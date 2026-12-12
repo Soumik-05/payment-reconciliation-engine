@@ -1,7 +1,8 @@
 """Tests for the guardrail (src/llm/guardrail.py): no number or ID that is not in the evidence,
-no true/false claim that contradicts it, and the wording rules of prompts v2 and v3."""
+no true/false claim that contradicts it, the wording rules of prompts v2 and v3, and the
+action check of every version."""
 
-from src.llm.guardrail import (amounts_in_text, contradicted_claims, ids_and_numbers,
+from src.llm.guardrail import (action_check, amounts_in_text, contradicted_claims, ids_and_numbers,
                                narration_words, overconfident_phrases, unknown_ids_and_numbers,
                                unstated_amounts, wrong_channel_words)
 
@@ -136,3 +137,17 @@ def test_v3_rejects_an_explanation_with_no_evidence_amount():
 def test_v3_a_date_is_not_an_amount():
     # A gap of ₹5.00 must not count as stated just because a date ends in 05.
     assert unstated_amounts("Paid on 2026-01-05.", {5.0, 310.35}) == ["none of ₹5.00, ₹310.35"]
+
+
+# --- Action check (every prompt version) ---------------------------------------------------
+
+def test_action_check_flags_a_shown_answer_that_disagrees_with_the_rule():
+    # Held-out review row 9: two payments and two orders, a pairing case, called a duplicate.
+    assert action_check("check_duplicate", "pick_between_orders", "model") == "model disagreed"
+
+
+def test_action_check_is_silent_when_the_model_agrees_or_its_text_is_not_shown():
+    assert action_check("pick_between_orders", "pick_between_orders", "model") is None
+    # Rejected by a fact check: the template is shown, and it follows the rule.
+    assert action_check("check_overpayment", "pick_between_orders", "template") is None
+    assert action_check(None, "confirm_match", "template") is None   # no model answer

@@ -91,7 +91,7 @@ flowchart TB
 
     EVAL["5 · Evaluation · evaluate.py<br/>precision · recall · false matches"]
 
-    LLM["AI explainer · src/llm/<br/>gpt-oss-20b via Groq<br/>guardrails: number/ID + claim check"]
+    LLM["AI explainer · src/llm/<br/>gpt-oss-20b via Groq<br/>guardrails: number/ID, claim and action checks"]
 
     POS --> PAR
     SET --> PAR
@@ -264,8 +264,8 @@ Each review decision gets a short plain-English explanation and a suggested next
 reviewer can see at a glance why a payment is waiting and what to check. The explainer
 (`src/llm/`) only writes text about results the matcher has already computed. It never
 matches, never changes an amount and never calculates: its only output is text in the
-`ai_explanations` table (and `ai_explanations_v2`, `ai_explanations_v3` for the prompt re-runs), and the reviewer
-makes every decision.
+`ai_explanations` table (and `ai_explanations_v2`, `ai_explanations_v3` for the prompt re-runs,
+`ai_explanations_v3_holdout` for the held-out check), and the reviewer makes every decision.
 
 **How it works**
 
@@ -290,6 +290,10 @@ makes every decision.
    If an answer fails a check, or the model is unavailable, the reviewer sees a template
    explanation built from the evidence by code, with the action the review reason implies,
    marked "template".
+
+   *Action guardrail (every prompt version):* the suggested action shown is always the one the
+   review reason implies. If the model's text is shown but it suggested a different action,
+   the row is marked "model disagreed" (added after the held-out check below).
 
 **Evaluation** (`src/llm/evaluate_explanations.py`)
 
@@ -404,9 +408,45 @@ payment).
 **Caveat: these scores are not an independent test.** All three prompts were refined on the
 same 20 decisions: v2 was written from the v1 review, v3 from the v2 review, and each was
 scored on those 20 again. So 15 → 18 → 20 of 20 shows that v3 fixes the problems found in
-these answers, not how well it explains decisions it has never seen. The next step is a
-held-out check: v3, unchanged, on 20 decisions that were not used for tuning, marked the same
-way.
+these answers, not how well it explains decisions it has never seen. The held-out check below
+tests that: v3, unchanged, on 20 decisions that were not used for tuning, marked the same way.
+
+**Held-out check** (`src/llm/holdout.py`, [`docs/ai_explanation_review_v3_holdout.md`](docs/ai_explanation_review_v3_holdout.md))
+
+Prompt v3, unchanged, was run on 20 decisions never used for tuning: a stratified sample (by
+tier, channel and review reason, seed 7) of the 130 sample decisions that were not in the
+earlier reviews. They cover 7 of the 11 groups, including 3 groups the reviewed 20 did not
+have. The answers are stored separately (table `ai_explanations_v3_holdout`,
+`data/ai/ai_explanations_v3_holdout.csv`), and every earlier result is unchanged.
+
+| Prompt v3 | Tuning set (the 20 reviewed) | Held-out 20 |
+|---|---|---|
+| Human review: clear and correct | 20 of 20 | **19 of 20** |
+| Explanations stating an amount from the evidence | 20 | 20 |
+| Of the 3 decisions with a gap, the gap stated | 3 | 3 |
+| Rejected by the guardrail | 0 | 0 |
+| Suggested action agrees with the refined rule | 20 of 20 | 19 of 20 |
+| Tokens per decision (mean) | 1,081.8 | 1,089.7 |
+
+The amounts and the guardrail results hold on decisions v3 was not written for. The one
+failure is a wrong action, not a wrong fact: two bank payments of ₹493.23, each possible for
+two orders of ₹493.23, is a pairing case (rule: `pick_between_orders`), but the model
+suggested `check_duplicate` and wrote about "duplicate charges". Every amount, ID and claim in
+it was right, so it passed the fact guardrail; only the action comparison and the human review
+caught it. Its group (bank, pairing only) was not among the 20 decisions the prompts were
+refined on. v1 made the same mistake once in the 150-decision sample (the `check_duplicate`
+disagreement above), and the dashboard showed that action until the action guardrail was
+added. Two more held-out explanations were marked yes with a note: one says the payments match
+"the order dates" when the orders are a day earlier, and one again reuses the example phrase
+from the instructions.
+
+**Action guardrail** (`sql/13_ai_explanations.sql`, `src/llm/guardrail.py`). The fact checks
+cannot judge an action, so the rule's action now always wins, for every prompt version: the
+suggested action shown is the one the review reason implies. When the model's text is shown
+but its action differs, the dashboard keeps the text and marks the row "model disagreed" in a
+**Model check** column (a rejected answer shows the template, which already follows the rule).
+The saved answers are not changed; the rule is applied when the dashboard reads them. Of the
+1,047 decisions on the dashboard, 1 is marked: the v1 `check_duplicate` answer above.
 
 **Limitations**
 
@@ -417,7 +457,7 @@ way.
   used 129,510 tokens; explaining every decision would not fit in one day's free limit, so
   decisions outside the sample show the template.
 - **Sample-based evaluation.** The figures cover 150 of 1,047 decisions. Agreement is measured
-  against a rule, not against ground truth, and the human review covers 20 explanations marked
+  against a rule, not against ground truth, and each human review covers 20 explanations marked
   by one person.
 - **The refined rule was checked on the same sample.** It was changed after looking at this
   sample's disagreements, so the 148 of 150 figure is not an independent test; the 146 of 150
@@ -445,8 +485,10 @@ card names the SQL file behind it.
   table of every payment in review with its candidate orders (filter by channel, by reason, by
   "Written by", or search by payment or order id). Each row also shows the **AI explanation**
   and **Suggested action** for its decision, and a "Written by" column that says whether the
-  text came from the model or from the template. Rows written by the model are listed first,
-  and the "Written by" filter (model / template) shows only one kind.
+  text came from the model or from the template. The suggested action is always the rule's;
+  a **Model check** column marks "model disagreed" where the model's text is shown but it
+  suggested a different action. Rows written by the model are listed first, and the "Written
+  by" filter (model / template) shows only one kind.
 
   ![Review queue page](docs/images/review_queue.png)
 
@@ -510,6 +552,8 @@ python -m src.llm.review_rerun v2         # prompt v2 on the same reviewed decis
 python -m src.llm.review_export_v2        # writes docs/ai_explanation_review_v2.md (never overwrites it)
 python -m src.llm.review_rerun v3         # prompt v3 on the same decisions (v1 and v2 untouched)
 python -m src.llm.review_export_v3        # writes docs/ai_explanation_review_v3.md (never overwrites it)
+python -m src.llm.holdout                 # prompt v3 on 20 held-out decisions (no other version touched)
+python -m src.llm.review_export_v3_holdout # writes docs/ai_explanation_review_v3_holdout.md (never overwrites it)
 
 # 7. Run the tests (no API calls: the explainer tests use a fake model)
 python -m pytest
@@ -552,14 +596,19 @@ sample of real transactions to measure precision and recall honestly.
 
 ## Future work
 
-- **Held-out validation of v3 on 20 unseen decisions.** Draw 20 decisions at random (fixed
-  seed) that none of the prompts was tuned on, explain them with v3 unchanged, and mark them
-  the same way. That score, not the 20 of 20 above, is v3's independent result.
 - **Explain all 1,047 decisions with prompt v3.** Today the dashboard shows v1's answers for
-  the 150-decision sample and the template for every other decision. At 1,081.8 tokens per
-  decision (v3's mean on the 20 reviewed), all 1,047 would not fit in one day's free
-  limit: it takes several daily runs (the answer cache lets each run continue where the last
-  one stopped), or one run on a paid tier.
+  the 150-decision sample and the template for every other decision. At about 1,090 tokens per
+  decision (v3's mean: 1,081.8 on the 20 reviewed, 1,089.7 on the 20 held out), all 1,047
+  would not fit in one day's free limit: it takes several daily runs (the answer cache lets
+  each run continue where the last one stopped), or one run on a paid tier. The action
+  guardrail keeps the rule's action on every row either way.
+- **Pairing versus duplicate in the prompt.** Both action errors seen so far (v1 in the sample,
+  v3 held out) call two payments with two possible orders a duplicate. A v4 prompt could say
+  that two payments and two orders is a pairing case; it would then need a new held-out sample,
+  not these 40 decisions.
+- **A check for copied instruction phrases.** The "never copy" instruction only partly works:
+  2 of the 20 reviewed and 1 of the 20 held-out v3 explanations reuse the example phrase. A
+  guardrail could reject text that repeats a sentence from the prompt.
 - **Learning from reviewer feedback.** Every decision a reviewer makes is a label. Collected
   over time, these labels could re-tune the tolerances and delay windows in `src/config.py`,
   validated on held-out labelled data rather than the data they were tuned on, and train a
@@ -584,7 +633,7 @@ sample of real transactions to measure precision and recall honestly.
   to PostgreSQL
 - Streamlit 1.68.0: dashboard
 - groq 1.7.0, python-dotenv 1.2.4: AI exception explainer (Groq API; the key is read from `.env`)
-- pytest 9.2.0: 122 tests with small hand-made examples for every matching module, and a fake
+- pytest 9.2.0: 131 tests with small hand-made examples for every matching module, and a fake
   model for the explainer
 
 ## Project structure
@@ -601,7 +650,8 @@ src/build_database.py  builds data/recon.duckdb from committed files (no API cal
 src/ingest/            parsers and data-quality checks
 src/matching/          the four passes, unconfirmed check, anomalies, pipeline
 src/evaluation/        scoring against the answer key
-src/llm/               AI exception explainer: model client, guardrail, sample, evaluation, exports
+src/llm/               AI exception explainer: model client, guardrail, sample, evaluation,
+                       held-out check, exports
 src/config.py          every threshold, tolerance, fee rate and delay window
 tests/                 pytest tests
 app/                   Streamlit dashboard

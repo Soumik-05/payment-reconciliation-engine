@@ -17,7 +17,8 @@ try:
     explanations = run_query("13_ai_explanations.sql")
 except duckdb.CatalogException:
     explanations = pd.DataFrame(
-        columns=["decision_id", "ai_explanation", "suggested_action", "explanation_source"])
+        columns=["decision_id", "ai_explanation", "suggested_action", "action_check",
+                 "explanation_source"])
 cases = cases.merge(explanations, on="decision_id", how="left")
 # Rows written by the model first. The key turns each value into True/False ("not model"),
 # and False sorts first; "stable" keeps the SQL file's order inside each group.
@@ -113,7 +114,9 @@ with st.container(border=True):
         "decision; nothing is matched automatically. The model is asked only about a "
         "stratified evaluation sample of decisions, and writes from the evidence only. Every "
         "other decision, and any sample answer the guardrail rejects, shows a template built "
-        "from the evidence and the rule's action, marked **Written by: template**. "
+        "from the evidence and the rule's action, marked **Written by: template**. The "
+        "suggested action is always the rule's: when the model suggested a different one, its "
+        "text is still shown but the row is marked **model disagreed**. "
         "Source: sql/13_ai_explanations.sql"
     )
     if explanations.empty:
@@ -167,7 +170,8 @@ with st.container(border=True):
         shown,
         hide_index=True,
         column_order=[
-            "settlement_id", "suggested_action", "ai_explanation", "explanation_source",
+            "settlement_id", "suggested_action", "action_check", "ai_explanation",
+            "explanation_source",
             "decision_id", "channel", "reason", "sub_reason", "payment_store_id",
             "settlement_ts", "settled_amount", "possible_order_id", "order_store_id",
             "order_ts", "order_amount", "payment_method", "amount_gap_rs",
@@ -176,7 +180,13 @@ with st.container(border=True):
         column_config={
             "settlement_id": st.column_config.TextColumn("Payment", pinned=True),
             "suggested_action": st.column_config.TextColumn(
-                "Suggested action", help="Advice only: the reviewer decides."),
+                "Suggested action",
+                help="The action the review reason implies (the rule). Advice only: the "
+                     "reviewer decides."),
+            "action_check": st.column_config.TextColumn(
+                "Model check",
+                help="model disagreed: the model suggested a different action from the rule's. "
+                     "The rule's action is shown; read the AI explanation with care."),
             "ai_explanation": st.column_config.TextColumn(
                 "AI explanation", width="large",
                 help="Checked by the guardrail: every number and ID is in the evidence."),

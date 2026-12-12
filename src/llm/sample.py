@@ -57,3 +57,16 @@ def stratified_sample(decisions, sample_size, seed):
         ids = decisions.loc[decisions["stratum"] == group, "decision_id"]
         chosen += sorted(ids, key=rank.get)[:count]   # the first ones in the random order
     return decisions.assign(in_sample=decisions["decision_id"].isin(chosen))
+
+
+def held_out_sample(decisions, excluded_ids, sample_size, seed):
+    """The ids of a second stratified sample, sorted, none of them in excluded_ids.
+
+    Used to check a prompt on decisions that were not used to write it. decisions: one row
+    each, with tier, channels and review_reasons. The groups get shares of the decisions left
+    after the exclusion, the same way stratified_sample shares out the whole queue.
+    """
+    left = decisions[~decisions["decision_id"].isin(excluded_ids)]
+    left = left[["decision_id", "tier", "channels", "review_reasons"]]
+    chosen = stratified_sample(left, sample_size, seed)
+    return sorted(chosen.loc[chosen["in_sample"], "decision_id"])
